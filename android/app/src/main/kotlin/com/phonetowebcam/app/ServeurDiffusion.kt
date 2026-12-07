@@ -159,6 +159,7 @@ class ServeurDiffusion(
                 put("ips", reglages.ips)
                 put("debit", reglages.debit)
                 put("cameras", JSONArray(listOf("arriere", "avant")))
+                put("controles", capture.controles())
             }
             synchronized(verrou) { Protocole.ecrire(sortie, Protocole.HELLO, hello.toString().toByteArray()) }
             surEtat("connecte", mapOf(
@@ -211,6 +212,21 @@ class ServeurDiffusion(
                                 Protocole.ecrire(sortie, Protocole.PONG, m.contenu)
                             }
                             Protocole.KEYFRAME -> refCapture.get()?.demanderImageCle()
+                            Protocole.CONTROL -> {
+                                val o = try { JSONObject(String(m.contenu)) } catch (_: Exception) { null }
+                                val cible = refCapture.get()
+                                if (o != null && cible != null) {
+                                    // Réponse une fois appliqué (sur le fil de la caméra), avec les valeurs retenues.
+                                    cible.controler(o) {
+                                        try {
+                                            synchronized(verrou) {
+                                                Protocole.ecrire(sortie, Protocole.STATUS,
+                                                    statut(cible).toString().toByteArray())
+                                            }
+                                        } catch (_: IOException) {}
+                                    }
+                                }
+                            }
                             Protocole.CONFIG -> {
                                 val config = try { JSONObject(String(m.contenu)) } catch (_: Exception) { null }
                                 val demande = config?.optInt("debit", 0) ?: 0
@@ -269,6 +285,7 @@ class ServeurDiffusion(
         o.put("camera", capture.nomCamera)
         o.put("largeur", capture.taille.width)
         o.put("hauteur", capture.taille.height)
+        o.put("controles", capture.controles())
         if (intent != null) {
             val niveau = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val echelle = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)

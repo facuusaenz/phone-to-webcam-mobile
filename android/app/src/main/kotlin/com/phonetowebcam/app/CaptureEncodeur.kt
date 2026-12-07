@@ -17,7 +17,9 @@ import android.os.HandlerThread
 import android.util.Log
 import android.util.Range
 import android.util.Size
+import android.graphics.Rect
 import android.view.Surface
+import org.json.JSONObject
 import kotlin.math.abs
 
 /**
@@ -43,6 +45,18 @@ class CaptureEncodeur(
 
     /** SPS et PPS, renvoyés devant chaque image clé pour qu'un décodeur puisse démarrer à tout moment. */
     @Volatile private var configCodec: ByteArray? = null
+
+    // Contrôles de la caméra (CONTROL), appliqués à la requête répétée.
+    private var requete: CaptureRequest.Builder? = null
+    private var caracteristiques: CameraCharacteristics? = null
+    @Volatile private var zoom = 1f
+    @Volatile private var lampe = false
+    @Volatile private var exposition = 0
+    @Volatile private var focusContinu = true
+    private var zoomMax = 1f
+    private var lampeDisponible = false
+    private var expositionPlage = Range(0, 0)
+    private var expositionPas = 0f
     @Volatile private var arrete = false
 
     /** Taille réellement utilisée (peut différer de la taille demandée). */
@@ -57,6 +71,7 @@ class CaptureEncodeur(
         val gestionnaireCamera = contexte.getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val idCamera = choisirCamera(gestionnaireCamera)
         val caracteristiques = gestionnaireCamera.getCameraCharacteristics(idCamera)
+        lireCapacites(caracteristiques)
         val carte = caracteristiques.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: throw IllegalStateException("caméra sans configuration de flux")
         taille = choisirTaille(carte.getOutputSizes(MediaCodec::class.java) ?: emptyArray())
@@ -110,6 +125,79 @@ class CaptureEncodeur(
         return debit
     }
 
+    private fun lireCapacites(cc: CameraCharacteristics) {
+        caracteristiques = cc
+        zoomMax = if (Build.VERSION.SDK_INT >= 30) {
+            cc.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.upper ?: 1f
+        } else {
+            cc.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        }
+        lampeDisponible = cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        expositionPlage = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
+        expositionPas = cc.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f
+    }
+
+    /**
+     * Applique un message CONTROL du PC. Champs reconnus, tous facultatifs :
+     * `zoom` (1.0 à zoom_max), `lampe` (booléen), `exposition` (index entre
+     * exposition_min et exposition_max, en pas de exposition_pas EV) et
+     * `mise_au_point` ("continue" ou "fixe" : garde la mise au point actuelle).
+     */
+    fun controler(o: JSONObject, apres: () -> Unit = {}) {
+        gestionnaire.post {
+            if (o.has("zoom")) zoom = o.optDouble("zoom", 1.0).toFloat().coerceIn(1f, zoomMax)
+            if (o.has("lampe")) lampe = o.optBoolean("lampe") && lampeDisponible
+            if (o.has("exposition")) {
+                exposition = o.optInt("exposition").coerceIn(expositionPlage.lower, expositionPlage.upper)
+            }
+            if (o.has("mise_au_point")) focusContinu = o.optString("mise_au_point") != "fixe"
+            try {
+                appliquerControles()
+            } catch (e: Exception) {
+                Log.w(TAG, "contrôle refusé", e)
+            }
+            apres()
+        }
+    }
+
+    /** Valeurs actuelles et possibilités des contrôles, pour HELLO et STATUS. */
+    fun controles(): JSONObject = JSONObject().apply {
+        put("zoom", zoom.toDouble())
+        put("zoom_max", zoomMax.toDouble())
+        put("lampe", lampe)
+        put("lampe_disponible", lampeDisponible)
+        put("exposition", exposition)
+        put("exposition_min", expositionPlage.lower)
+        put("exposition_max", expositionPlage.upper)
+        put("exposition_pas", expositionPas.toDouble())
+        put("mise_au_point", if (focusContinu) "continue" else "fixe")
+    }
+
+    /** Reconstruit la requête répétée avec les contrôles. Sur le fil de la caméra. */
+    private fun appliquerControles() {
+        val r = requete ?: return
+        val s = session ?: return
+        r.set(CaptureRequest.CONTROL_AF_MODE,
+            if (focusContinu) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            else CaptureRequest.CONTROL_AF_MODE_AUTO) // AUTO sans déclenchement : l'objectif ne bouge plus.
+        r.set(CaptureRequest.FLASH_MODE,
+            if (lampe) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+        r.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposition)
+        if (Build.VERSION.SDK_INT >= 30) {
+            r.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+        } else {
+            val actif = caracteristiques?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            if (actif != null) {
+                val l = (actif.width() / zoom).toInt()
+                val h = (actif.height() / zoom).toInt()
+                val x = (actif.width() - l) / 2
+                val y = (actif.height() - h) / 2
+                r.set(CaptureRequest.SCALER_CROP_REGION, Rect(x, y, x + l, y + h))
+            }
+        }
+        s.setRepeatingRequest(r.build(), null, gestionnaire)
+    }
+
     fun demanderImageCle() {
         try {
             encodeur?.setParameters(Bundle().apply {
@@ -127,7 +215,7 @@ class CaptureEncodeur(
         try { encodeur?.stop() } catch (_: Exception) {}
         try { encodeur?.release() } catch (_: Exception) {}
         surfaceEntree?.release()
-        session = null; camera = null; encodeur = null; surfaceEntree = null
+        session = null; camera = null; encodeur = null; surfaceEntree = null; requete = null
         fil.quitSafely()
     }
 
@@ -251,14 +339,13 @@ class CaptureEncodeur(
             override fun onConfigured(s: CameraCaptureSession) {
                 if (arrete) return
                 session = s
-                val requete = c.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                requete = c.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                     addTarget(surface)
                     set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                     if (plageIps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plageIps)
                 }
                 try {
-                    s.setRepeatingRequest(requete.build(), null, gestionnaire)
+                    appliquerControles()
                 } catch (e: Exception) {
                     surErreur("démarrage de la capture impossible : ${e.message}")
                 }
