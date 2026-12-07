@@ -75,9 +75,11 @@ class ServeurDiffusion(
 
     private fun servir(client: Socket) {
         client.tcpNoDelay = true
-        client.sendBufferSize = 512 * 1024
+        // Petit tampon d'envoi : en Wi-Fi lent, un gros tampon garde des secondes de vidéo
+        // en retard dans le système, et la file ci-dessous ne voit jamais la saturation.
+        client.sendBufferSize = TAMPON_ENVOI
         val entree = DataInputStream(BufferedInputStream(client.getInputStream()))
-        val sortie = BufferedOutputStream(client.getOutputStream(), 256 * 1024)
+        val sortie = BufferedOutputStream(client.getOutputStream(), 64 * 1024)
         val verrou = Any()
 
         client.soTimeout = 5000
@@ -89,7 +91,8 @@ class ServeurDiffusion(
         client.soTimeout = 0
 
         // File d'envoi : l'encodeur ne doit jamais attendre le réseau.
-        val file = ArrayBlockingQueue<Triple<ByteArray, Int, Long>>(TAILLE_FILE)
+        // Environ 250 ms de vidéo : au-delà, on jette et on repart d'une image clé.
+        val file = ArrayBlockingQueue<Triple<ByteArray, Int, Long>>((reglages.ips / 4).coerceAtLeast(4))
         val attendreImageCle = AtomicBoolean(false)
         val refCapture = AtomicReference<CaptureEncodeur?>(null)
         var erreurCapture: String? = null
@@ -199,7 +202,7 @@ class ServeurDiffusion(
 
     companion object {
         private const val TAG = "PhoneToWebcam"
-        /** Environ une seconde de vidéo à 30 i/s. */
-        private const val TAILLE_FILE = 30
+        /** Tampon d'envoi TCP : environ 130 ms de vidéo à 4 Mbit/s. */
+        private const val TAMPON_ENVOI = 64 * 1024
     }
 }
