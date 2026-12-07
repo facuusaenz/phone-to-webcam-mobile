@@ -89,6 +89,27 @@ class CaptureEncodeur(
         }, gestionnaire)
     }
 
+    /** Débit actuel de l'encodeur en bits par seconde (modifiable par le PC). */
+    @Volatile var debit: Int = reglages.debit
+        private set
+
+    /**
+     * Change le débit de l'encodeur sans le redémarrer (demandé par le PC avec CONFIG).
+     * La valeur est bornée entre [DEBIT_MIN] et [DEBIT_MAX]. Renvoie le débit appliqué.
+     */
+    fun changerDebit(demande: Int): Int {
+        val d = demande.coerceIn(DEBIT_MIN, DEBIT_MAX)
+        try {
+            encodeur?.setParameters(Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, d)
+            })
+            debit = d
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "changement de débit impossible", e)
+        }
+        return debit
+    }
+
     fun demanderImageCle() {
         try {
             encodeur?.setParameters(Bundle().apply {
@@ -251,5 +272,8 @@ class CaptureEncodeur(
 
     companion object {
         private const val TAG = "PhoneToWebcam"
+        /** Bornes du débit accepté depuis le PC (bits par seconde). */
+        const val DEBIT_MIN = 250_000
+        const val DEBIT_MAX = 20_000_000
     }
 }

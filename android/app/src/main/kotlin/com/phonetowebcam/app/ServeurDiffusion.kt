@@ -142,7 +142,7 @@ class ServeurDiffusion(
                 "camera" to capture.nomCamera,
             ))
 
-            // Fil de lecture : PING, KEYFRAME, et plus tard CONFIG / CONTROL.
+            // Fil de lecture : PING, KEYFRAME, CONFIG, et plus tard CONTROL.
             val lecteur = Thread({
                 try {
                     while (true) {
@@ -152,6 +152,19 @@ class ServeurDiffusion(
                                 Protocole.ecrire(sortie, Protocole.PONG, m.contenu)
                             }
                             Protocole.KEYFRAME -> capture.demanderImageCle()
+                            Protocole.CONFIG -> {
+                                val config = try { JSONObject(String(m.contenu)) } catch (_: Exception) { null }
+                                val demande = config?.optInt("debit", 0) ?: 0
+                                if (demande > 0) {
+                                    val applique = capture.changerDebit(demande)
+                                    Log.i(TAG, "débit demandé par le PC : ${applique / 1000} kbit/s")
+                                    // Réponse immédiate pour que le PC affiche le débit réellement appliqué.
+                                    synchronized(verrou) {
+                                        Protocole.ecrire(sortie, Protocole.STATUS,
+                                            statut(capture.debit).toString().toByteArray())
+                                    }
+                                }
+                            }
                             else -> {} // Pas encore géré : ignoré.
                         }
                     }
@@ -174,7 +187,7 @@ class ServeurDiffusion(
                 if (maintenant - dernierStatut > 10_000) {
                     dernierStatut = maintenant
                     synchronized(verrou) {
-                        Protocole.ecrire(sortie, Protocole.STATUS, statut().toString().toByteArray())
+                        Protocole.ecrire(sortie, Protocole.STATUS, statut(capture.debit).toString().toByteArray())
                     }
                 }
             }
@@ -185,9 +198,10 @@ class ServeurDiffusion(
         }
     }
 
-    private fun statut(): JSONObject {
+    private fun statut(debit: Int): JSONObject {
         val intent: Intent? = contexte.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val o = JSONObject()
+        o.put("debit", debit)
         if (intent != null) {
             val niveau = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val echelle = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
