@@ -1,0 +1,110 @@
+package com.phonecam.phonecam
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+/**
+ * Pont entre l'interface Flutter et le code natif de diffusion.
+ *  - canal de méthodes "phonecam/diffusion" : demarrer, arreter, adresses
+ *  - canal d'événements "phonecam/etat" : changements d'état de la diffusion
+ */
+class MainActivity : FlutterActivity() {
+    private val principal = Handler(Looper.getMainLooper())
+    private var serveur: ServeurDiffusion? = null
+    private var annonce: AnnonceMdns? = null
+    private var puitsEtat: EventChannel.EventSink? = null
+    private var resultatPermission: ((Boolean) -> Unit)? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val messager = flutterEngine.dartExecutor.binaryMessenger
+
+        EventChannel(messager, "phonecam/etat").setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { puitsEtat = events }
+            override fun onCancel(arguments: Any?) { puitsEtat = null }
+        })
+
+        MethodChannel(messager, "phonecam/diffusion").setMethodCallHandler { appel, resultat ->
+            when (appel.method) {
+                "demarrer" -> {
+                    val reglages = Reglages.depuis(appel.arguments as? Map<*, *>)
+                    demanderCamera { accordee ->
+                        if (!accordee) {
+                            resultat.error("permission", "L'accès à la caméra a été refusé", null)
+                        } else {
+                            try {
+                                demarrer(reglages)
+                                resultat.success(null)
+                            } catch (e: Exception) {
+                                resultat.error("demarrage", e.message ?: e.toString(), null)
+                            }
+                        }
+                    }
+                }
+                "arreter" -> { arreter(); resultat.success(null) }
+                "adresses" -> resultat.success(adressesIp())
+                else -> resultat.notImplemented()
+            }
+        }
+    }
+
+    private fun demarrer(reglages: Reglages) {
+        arreter()
+        val s = ServeurDiffusion(applicationContext, reglages) { etat, detail ->
+            principal.post { puitsEtat?.success(mapOf("etat" to etat) + detail) }
+        }
+        s.demarrer()
+        serveur = s
+        annonce = AnnonceMdns(applicationContext).also { it.annoncer(reglages.port) }
+        // L'écran reste allumé pendant la diffusion (pas encore de service en arrière-plan).
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun arreter() {
+        annonce?.retirer(); annonce = null
+        serveur?.arreter(); serveur = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun onDestroy() {
+        arreter()
+        super.onDestroy()
+    }
+
+    private fun demanderCamera(suite: (Boolean) -> Unit) {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            suite(true); return
+        }
+        resultatPermission = suite
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), CODE_PERMISSION)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, resultats: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, resultats)
+        if (code == CODE_PERMISSION) {
+            val accordee = resultats.isNotEmpty() && resultats[0] == PackageManager.PERMISSION_GRANTED
+            resultatPermission?.invoke(accordee)
+            resultatPermission = null
+        }
+    }
+
+    /** Adresses IPv4 du téléphone (Wi-Fi, point d'accès, partage USB), à afficher pour la saisie manuelle. */
+    private fun adressesIp(): List<String> =
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>()
+            .map { it.hostAddress ?: "" }
+            .filter { it.isNotEmpty() }
+
+    companion object { private const val CODE_PERMISSION = 4747 }
+}
