@@ -152,11 +152,20 @@ class CaptureEncodeur(
     }
 
     private fun creerEncodeur(): MediaCodec {
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        // Débit constant si l'encodeur le permet : évite les pointes qui saturent le Wi-Fi.
+        val cbr = try {
+            enc.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).encoderCapabilities
+                .isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+        } catch (_: Exception) { false }
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, taille.width, taille.height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, reglages.debit)
             setInteger(MediaFormat.KEY_FRAME_RATE, reglages.ips)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (cbr) setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            // Une image clé toutes les 2 s : ce sont les plus grosses, elles provoquent des
+            // à-coups en Wi-Fi. Le PC en demande une de toute façon après une perte.
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             // Priorité temps réel et faible latence.
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -166,7 +175,6 @@ class CaptureEncodeur(
             // pour que le PC continue de recevoir un flux régulier.
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / reglages.ips * 3)
         }
-        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         enc.setCallback(object : MediaCodec.Callback() {
             override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
                 // Entrée par Surface : rien à faire.
