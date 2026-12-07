@@ -6,7 +6,7 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
 
     <application
-        android:label="PhoneCam"
+        android:label="Phone to Webcam"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

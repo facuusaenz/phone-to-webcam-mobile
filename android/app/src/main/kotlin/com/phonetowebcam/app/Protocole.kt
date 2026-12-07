@@ -1,18 +1,18 @@
-package com.phonecam.phonecam
+package com.phonetowebcam.app
 
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.OutputStream
 
 /**
- * Protocole PhoneCam, version 1. Même format que le cœur Rust du PC
- * (phonecam-desktop/core/src/protocole.rs) :
+ * Protocole Phone to Webcam, version 1. Même format que le cœur Rust du PC
+ * (phone-to-webcam-desktop/core/src/protocole.rs) :
  *   [type : 1 octet][longueur : u32 gros-boutiste][contenu]
  */
 object Protocole {
     const val VERSION = 1
     const val PORT_PAR_DEFAUT = 47470
-    const val SERVICE_MDNS = "_phonecam._tcp"
+    const val SERVICE_MDNS = "_phonetowebcam._tcp"
     const val TAILLE_MAX = 16 * 1024 * 1024
 
     const val HELLO: Int = 0x01

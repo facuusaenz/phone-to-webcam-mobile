@@ -1,4 +1,4 @@
-package com.phonecam.phonecam
+package com.phonetowebcam.app
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -33,7 +33,7 @@ class CaptureEncodeur(
     private val surImage: (donnees: ByteArray, drapeaux: Int, ptsUs: Long) -> Unit,
     private val surErreur: (String) -> Unit,
 ) {
-    private val fil = HandlerThread("phonecam-camera").apply { start() }
+    private val fil = HandlerThread("ptw-camera").apply { start() }
     private val gestionnaire = Handler(fil.looper)
 
     private var camera: CameraDevice? = null
@@ -242,6 +242,6 @@ class CaptureEncodeur(
     }
 
     companion object {
-        private const val TAG = "PhoneCam"
+        private const val TAG = "PhoneToWebcam"
     }
 }

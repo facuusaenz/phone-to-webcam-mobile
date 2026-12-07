@@ -1,4 +1,4 @@
-package com.phonecam.phonecam
+package com.phonetowebcam.app
 
 /** Réglages de diffusion choisis dans l'interface Flutter. */
 data class Reglages(

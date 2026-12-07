@@ -5,15 +5,15 @@ import 'package:flutter/services.dart';
 
 import 'src/diffusion.dart';
 
-void main() => runApp(const PhoneCamApp());
+void main() => runApp(const PhoneToWebcamApp());
 
-class PhoneCamApp extends StatelessWidget {
-  const PhoneCamApp({super.key});
+class PhoneToWebcamApp extends StatelessWidget {
+  const PhoneToWebcamApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PhoneCam',
+      title: 'Phone to Webcam',
       theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
       darkTheme: ThemeData(
         colorSchemeSeed: Colors.teal,
@@ -110,7 +110,7 @@ class _EcranDiffusionState extends State<EcranDiffusion> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('PhoneCam')),
+      appBar: AppBar(title: const Text('Phone to Webcam')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -229,10 +229,10 @@ class _AideConnexion extends StatelessWidget {
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text('Wi-Fi : le PC et le téléphone sur le même réseau. Sur le PC, lance '
-            'phonecam-recepteur --chercher, ou --ip suivi de l\'adresse ci-dessus.'),
+            'ptw-recepteur --chercher, ou --ip suivi de l\'adresse ci-dessus.'),
         SizedBox(height: 8),
         Text('USB : active le débogage USB dans les options pour les développeurs, '
-            'branche le câble, accepte l\'autorisation, puis lance phonecam-recepteur --usb.'),
+            'branche le câble, accepte l\'autorisation, puis lance ptw-recepteur --usb.'),
       ],
     );
   }

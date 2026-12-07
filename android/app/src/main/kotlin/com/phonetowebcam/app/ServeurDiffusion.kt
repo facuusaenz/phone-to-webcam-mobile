@@ -1,4 +1,4 @@
-package com.phonecam.phonecam
+package com.phonetowebcam.app
 
 import android.content.Context
 import android.content.Intent
@@ -42,7 +42,7 @@ class ServeurDiffusion(
         serveur.reuseAddress = true
         serveur.bind(InetSocketAddress(reglages.port))
         ecoute = serveur
-        filEcoute = Thread({ boucleEcoute(serveur) }, "phonecam-ecoute").apply { start() }
+        filEcoute = Thread({ boucleEcoute(serveur) }, "ptw-ecoute").apply { start() }
     }
 
     fun arreter() {
@@ -155,7 +155,7 @@ class ServeurDiffusion(
                 } catch (_: IOException) {
                     try { client.close() } catch (_: IOException) {}
                 }
-            }, "phonecam-lecture").apply { start() }
+            }, "ptw-lecture").apply { start() }
 
             // Boucle d'envoi vidéo + STATUS toutes les 10 secondes.
             var dernierStatut = 0L
@@ -198,7 +198,7 @@ class ServeurDiffusion(
     }
 
     companion object {
-        private const val TAG = "PhoneCam"
+        private const val TAG = "PhoneToWebcam"
         /** Environ une seconde de vidéo à 30 i/s. */
         private const val TAILLE_FILE = 30
     }

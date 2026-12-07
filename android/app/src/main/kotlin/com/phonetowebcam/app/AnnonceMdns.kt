@@ -1,4 +1,4 @@
-package com.phonecam.phonecam
+package com.phonetowebcam.app
 
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -15,7 +15,7 @@ class AnnonceMdns(contexte: Context) {
         retirer()
         val nom = "${Build.MANUFACTURER} ${Build.MODEL}"
         val info = NsdServiceInfo().apply {
-            serviceName = "PhoneCam $nom"
+            serviceName = "Phone to Webcam $nom"
             serviceType = Protocole.SERVICE_MDNS
             setPort(port)
             setAttribute("nom", nom)
@@ -36,5 +36,5 @@ class AnnonceMdns(contexte: Context) {
         ecouteur = null
     }
 
-    companion object { private const val TAG = "PhoneCam" }
+    companion object { private const val TAG = "PhoneToWebcam" }
 }

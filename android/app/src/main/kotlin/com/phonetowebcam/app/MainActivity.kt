@@ -1,4 +1,4 @@
-package com.phonecam.phonecam
+package com.phonetowebcam.app
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -14,8 +14,8 @@ import java.net.NetworkInterface
 
 /**
  * Pont entre l'interface Flutter et le code natif de diffusion.
- *  - canal de méthodes "phonecam/diffusion" : demarrer, arreter, adresses
- *  - canal d'événements "phonecam/etat" : changements d'état de la diffusion
+ *  - canal de méthodes "phone_to_webcam/diffusion" : demarrer, arreter, adresses
+ *  - canal d'événements "phone_to_webcam/etat" : changements d'état de la diffusion
  */
 class MainActivity : FlutterActivity() {
     private val principal = Handler(Looper.getMainLooper())
@@ -28,12 +28,12 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val messager = flutterEngine.dartExecutor.binaryMessenger
 
-        EventChannel(messager, "phonecam/etat").setStreamHandler(object : EventChannel.StreamHandler {
+        EventChannel(messager, "phone_to_webcam/etat").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { puitsEtat = events }
             override fun onCancel(arguments: Any?) { puitsEtat = null }
         })
 
-        MethodChannel(messager, "phonecam/diffusion").setMethodCallHandler { appel, resultat ->
+        MethodChannel(messager, "phone_to_webcam/diffusion").setMethodCallHandler { appel, resultat ->
             when (appel.method) {
                 "demarrer" -> {
                     val reglages = Reglages.depuis(appel.arguments as? Map<*, *>)

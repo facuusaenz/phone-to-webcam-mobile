@@ -47,8 +47,8 @@ class EtatDiffusion {
 /// Accès au module natif de capture, d'encodage et de réseau.
 /// Les images vidéo ne passent jamais par Dart.
 class Diffusion {
-  static const _methodes = MethodChannel('phonecam/diffusion');
-  static const _etats = EventChannel('phonecam/etat');
+  static const _methodes = MethodChannel('phone_to_webcam/diffusion');
+  static const _etats = EventChannel('phone_to_webcam/etat');
 
   Stream<EtatDiffusion> get etats =>
       _etats.receiveBroadcastStream().map(EtatDiffusion.depuis);
