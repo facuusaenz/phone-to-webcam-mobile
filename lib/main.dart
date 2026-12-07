@@ -68,7 +68,12 @@ class _EcranDiffusionState extends State<EcranDiffusion> {
   void initState() {
     super.initState();
     _abonnement = _diffusion.etats.listen(
-      (e) => setState(() => _etat = e),
+      (e) => setState(() {
+        _etat = e;
+        // La caméra peut aussi être changée depuis le PC.
+        final camera = e.detail['camera'];
+        if (camera == 'arriere' || camera == 'avant') _camera = camera as String;
+      }),
       onError: (Object _) {},
     );
     _rafraichirAdresses();
@@ -134,7 +139,11 @@ class _EcranDiffusionState extends State<EcranDiffusion> {
                 ButtonSegment(value: 'avant', label: Text('Avant'), icon: Icon(Icons.camera_front)),
               ],
               selected: {_camera},
-              onSelectionChanged: _enCours ? null : (s) => setState(() => _camera = s.first),
+              // Changeable pendant la diffusion : la vidéo reprend sur l'autre caméra.
+              onSelectionChanged: (s) {
+                setState(() => _camera = s.first);
+                if (_enCours) _diffusion.changerCamera(s.first);
+              },
             ),
             const SizedBox(height: 16),
             Text('Résolution', style: theme.textTheme.titleSmall),

@@ -55,6 +55,10 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "arreter" -> { arreter(); resultat.success(null) }
+                "changerCamera" -> {
+                    (appel.arguments as? String)?.let { serveur?.changerCamera(it) }
+                    resultat.success(null)
+                }
                 "adresses" -> resultat.success(adressesIp())
                 else -> resultat.notImplemented()
             }

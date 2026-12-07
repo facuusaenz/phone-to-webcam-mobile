@@ -36,6 +36,29 @@ class ServeurDiffusion(
     @Volatile private var clientCourant: Socket? = null
     private var filEcoute: Thread? = null
 
+    /** Caméra utilisée ("arriere" ou "avant"), gardée d'une connexion à l'autre. */
+    @Volatile var camera: String = reglages.camera
+        private set
+
+    /** Change de caméra pendant la connexion en cours (null hors connexion). */
+    @Volatile private var basculerConnexion: ((String) -> Unit)? = null
+
+    /**
+     * Change de caméra sans arrêter la diffusion. Pendant une connexion, la capture est
+     * redémarrée sur l'autre caméra (environ une demi-seconde sans image) et le PC est
+     * prévenu ; sinon le choix sert à la prochaine connexion.
+     */
+    fun changerCamera(nouvelle: String) {
+        if (nouvelle != "arriere" && nouvelle != "avant") return
+        val basculer = basculerConnexion
+        if (basculer == null) {
+            camera = nouvelle
+            return
+        }
+        // Ouvrir une caméra prend du temps : jamais sur le fil principal ni sur le fil de lecture.
+        Thread({ basculer(nouvelle) }, "ptw-bascule").start()
+    }
+
     fun demarrer() {
         actif = true
         val serveur = ServerSocket()
@@ -97,8 +120,7 @@ class ServeurDiffusion(
         val refCapture = AtomicReference<CaptureEncodeur?>(null)
         var erreurCapture: String? = null
 
-        val capture = CaptureEncodeur(contexte, reglages,
-            surImage = { donnees, drapeaux, pts ->
+        val surImage = { donnees: ByteArray, drapeaux: Int, pts: Long ->
                 val estCle = drapeaux and Protocole.DRAPEAU_CLE != 0
                 val estConfig = drapeaux and Protocole.DRAPEAU_CONFIG != 0
                 if (attendreImageCle.get() && !estCle && !estConfig) {
@@ -113,14 +135,18 @@ class ServeurDiffusion(
                         refCapture.get()?.demanderImageCle()
                     }
                 }
-            },
-            surErreur = { message ->
-                erreurCapture = message
-                surEtat("erreur", mapOf("message" to message))
-                try { client.close() } catch (_: IOException) {}
-            })
+            }
+        val surErreur = { message: String ->
+            erreurCapture = message
+            surEtat("erreur", mapOf("message" to message))
+            try { client.close() } catch (_: IOException) {}
+        }
+        fun creerCapture(cam: String, debit: Int) =
+            CaptureEncodeur(contexte, reglages.copy(camera = cam, debit = debit), surImage, surErreur)
 
+        val capture = creerCapture(camera, reglages.debit)
         refCapture.set(capture)
+        val verrouBascule = Any()
         try {
             capture.demarrer()
             val hello = JSONObject().apply {
@@ -142,6 +168,39 @@ class ServeurDiffusion(
                 "camera" to capture.nomCamera,
             ))
 
+            // Changement de caméra : on arrête l'ancienne capture puis on démarre l'autre
+            // (beaucoup de téléphones refusent deux caméras ouvertes à la fois). Le nouvel
+            // encodeur commence par SPS/PPS et une image clé : le décodeur du PC suit seul.
+            basculerConnexion = { nouvelle ->
+                synchronized(verrouBascule) {
+                    val ancienne = refCapture.get()
+                    if (ancienne != null && ancienne.nomCamera != nouvelle && !client.isClosed) {
+                        val debit = ancienne.debit
+                        ancienne.arreter()
+                        val suivante = creerCapture(nouvelle, debit)
+                        refCapture.set(suivante)
+                        try {
+                            suivante.demarrer()
+                            camera = suivante.nomCamera
+                            Log.i(TAG, "caméra changée : ${suivante.nomCamera}")
+                            synchronized(verrou) {
+                                Protocole.ecrire(sortie, Protocole.STATUS,
+                                    statut(suivante).toString().toByteArray())
+                            }
+                            surEtat("connecte", mapOf(
+                                "pc" to "$nomPc (${client.inetAddress.hostAddress})",
+                                "largeur" to suivante.taille.width,
+                                "hauteur" to suivante.taille.height,
+                                "camera" to suivante.nomCamera,
+                            ))
+                        } catch (e: Exception) {
+                            Log.w(TAG, "changement de caméra impossible", e)
+                            surErreur("changement de caméra impossible : ${e.message}")
+                        }
+                    }
+                }
+            }
+
             // Fil de lecture : PING, KEYFRAME, CONFIG, et plus tard CONTROL.
             val lecteur = Thread({
                 try {
@@ -151,19 +210,22 @@ class ServeurDiffusion(
                             Protocole.PING -> synchronized(verrou) {
                                 Protocole.ecrire(sortie, Protocole.PONG, m.contenu)
                             }
-                            Protocole.KEYFRAME -> capture.demanderImageCle()
+                            Protocole.KEYFRAME -> refCapture.get()?.demanderImageCle()
                             Protocole.CONFIG -> {
                                 val config = try { JSONObject(String(m.contenu)) } catch (_: Exception) { null }
                                 val demande = config?.optInt("debit", 0) ?: 0
-                                if (demande > 0) {
-                                    val applique = capture.changerDebit(demande)
+                                val cible = refCapture.get()
+                                if (demande > 0 && cible != null) {
+                                    val applique = cible.changerDebit(demande)
                                     Log.i(TAG, "débit demandé par le PC : ${applique / 1000} kbit/s")
                                     // Réponse immédiate pour que le PC affiche le débit réellement appliqué.
                                     synchronized(verrou) {
                                         Protocole.ecrire(sortie, Protocole.STATUS,
-                                            statut(capture.debit).toString().toByteArray())
+                                            statut(cible).toString().toByteArray())
                                     }
                                 }
+                                val cam = config?.optString("camera", "") ?: ""
+                                if (cam.isNotEmpty()) changerCamera(cam)
                             }
                             else -> {} // Pas encore géré : ignoré.
                         }
@@ -187,21 +249,26 @@ class ServeurDiffusion(
                 if (maintenant - dernierStatut > 10_000) {
                     dernierStatut = maintenant
                     synchronized(verrou) {
-                        Protocole.ecrire(sortie, Protocole.STATUS, statut(capture.debit).toString().toByteArray())
+                        val c = refCapture.get()
+                        if (c != null) Protocole.ecrire(sortie, Protocole.STATUS, statut(c).toString().toByteArray())
                     }
                 }
             }
             lecteur.interrupt()
         } finally {
-            capture.arreter()
+            basculerConnexion = null
+            synchronized(verrouBascule) { refCapture.get()?.arreter() }
             if (actif && erreurCapture == null) surEtat("deconnecte", emptyMap())
         }
     }
 
-    private fun statut(debit: Int): JSONObject {
+    private fun statut(capture: CaptureEncodeur): JSONObject {
         val intent: Intent? = contexte.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val o = JSONObject()
-        o.put("debit", debit)
+        o.put("debit", capture.debit)
+        o.put("camera", capture.nomCamera)
+        o.put("largeur", capture.taille.width)
+        o.put("hauteur", capture.taille.height)
         if (intent != null) {
             val niveau = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
             val echelle = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)

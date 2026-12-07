@@ -58,6 +58,9 @@ class Diffusion {
 
   Future<void> arreter() => _methodes.invokeMethod('arreter');
 
+  /// Passe à la caméra "arriere" ou "avant" sans arrêter la diffusion.
+  Future<void> changerCamera(String camera) => _methodes.invokeMethod('changerCamera', camera);
+
   Future<List<String>> adresses() async {
     final liste = await _methodes.invokeListMethod<String>('adresses');
     return liste ?? const [];
