@@ -1,0 +1,247 @@
+package com.phonecam.phonecam
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import android.util.Range
+import android.util.Size
+import android.view.Surface
+import kotlin.math.abs
+
+/**
+ * Ouvre la caméra avec Camera2 et envoie les images directement dans l'encodeur
+ * matériel H.264 (MediaCodec, entrée par Surface). Les images ne passent jamais par Dart.
+ *
+ * [surImage] reçoit chaque image encodée au format Annex B, avec ses drapeaux
+ * (voir [Protocole.DRAPEAU_CLE]) et son horodatage en µs.
+ */
+class CaptureEncodeur(
+    private val contexte: Context,
+    private val reglages: Reglages,
+    private val surImage: (donnees: ByteArray, drapeaux: Int, ptsUs: Long) -> Unit,
+    private val surErreur: (String) -> Unit,
+) {
+    private val fil = HandlerThread("phonecam-camera").apply { start() }
+    private val gestionnaire = Handler(fil.looper)
+
+    private var camera: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var encodeur: MediaCodec? = null
+    private var surfaceEntree: Surface? = null
+
+    /** SPS et PPS, renvoyés devant chaque image clé pour qu'un décodeur puisse démarrer à tout moment. */
+    @Volatile private var configCodec: ByteArray? = null
+    @Volatile private var arrete = false
+
+    /** Taille réellement utilisée (peut différer de la taille demandée). */
+    var taille: Size = Size(reglages.largeur, reglages.hauteur)
+        private set
+
+    var nomCamera: String = reglages.camera
+        private set
+
+    @SuppressLint("MissingPermission") // La permission est vérifiée par MainActivity avant le démarrage.
+    fun demarrer() {
+        val gestionnaireCamera = contexte.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val idCamera = choisirCamera(gestionnaireCamera)
+        val caracteristiques = gestionnaireCamera.getCameraCharacteristics(idCamera)
+        val carte = caracteristiques.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?: throw IllegalStateException("caméra sans configuration de flux")
+        taille = choisirTaille(carte.getOutputSizes(MediaCodec::class.java) ?: emptyArray())
+        val plageIps = choisirPlageIps(
+            caracteristiques.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+        )
+
+        val enc = creerEncodeur()
+        encodeur = enc
+        val surface = enc.createInputSurface()
+        surfaceEntree = surface
+        enc.start()
+
+        gestionnaireCamera.openCamera(idCamera, object : CameraDevice.StateCallback() {
+            override fun onOpened(c: CameraDevice) {
+                if (arrete) { c.close(); return }
+                camera = c
+                demarrerSession(c, surface, plageIps)
+            }
+
+            override fun onDisconnected(c: CameraDevice) {
+                c.close()
+                surErreur("caméra déconnectée (utilisée par une autre application ?)")
+            }
+
+            override fun onError(c: CameraDevice, erreur: Int) {
+                c.close()
+                surErreur("erreur caméra $erreur")
+            }
+        }, gestionnaire)
+    }
+
+    fun demanderImageCle() {
+        try {
+            encodeur?.setParameters(Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            })
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "demande d'image clé impossible", e)
+        }
+    }
+
+    fun arreter() {
+        arrete = true
+        try { session?.close() } catch (_: Exception) {}
+        try { camera?.close() } catch (_: Exception) {}
+        try { encodeur?.stop() } catch (_: Exception) {}
+        try { encodeur?.release() } catch (_: Exception) {}
+        surfaceEntree?.release()
+        session = null; camera = null; encodeur = null; surfaceEntree = null
+        fil.quitSafely()
+    }
+
+    private fun choisirCamera(gc: CameraManager): String {
+        val face = if (reglages.camera == "avant") CameraCharacteristics.LENS_FACING_FRONT
+        else CameraCharacteristics.LENS_FACING_BACK
+        val ids = gc.cameraIdList
+        val id = ids.firstOrNull {
+            gc.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == face
+        } ?: ids.firstOrNull() ?: throw IllegalStateException("aucune caméra disponible")
+        nomCamera = if (gc.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+            CameraCharacteristics.LENS_FACING_FRONT) "avant" else "arriere"
+        return id
+    }
+
+    /**
+     * Taille identique à la demande si possible, sinon la plus proche de même format
+     * qui ne la dépasse pas. Les dimensions doivent être paires pour l'encodeur.
+     */
+    private fun choisirTaille(tailles: Array<Size>): Size {
+        val demandee = Size(reglages.largeur, reglages.hauteur)
+        if (tailles.isEmpty()) return demandee
+        tailles.firstOrNull { it == demandee }?.let { return it }
+        val ratio = reglages.largeur.toDouble() / reglages.hauteur
+        val aireMax = reglages.largeur * reglages.hauteur
+        val candidates = tailles.filter { it.width % 2 == 0 && it.height % 2 == 0 }
+        return candidates
+            .filter { it.width * it.height <= aireMax }
+            .sortedWith(compareBy<Size> { abs(it.width.toDouble() / it.height - ratio) > 0.01 }
+                .thenByDescending { it.width * it.height })
+            .firstOrNull()
+            ?: candidates.minByOrNull { it.width * it.height }
+            ?: demandee
+    }
+
+    /** Plage d'images par seconde : fixe [ips, ips] de préférence, pour un rythme régulier. */
+    private fun choisirPlageIps(plages: Array<Range<Int>>?): Range<Int>? {
+        if (plages.isNullOrEmpty()) return null
+        val ips = reglages.ips
+        return plages.firstOrNull { it.lower == ips && it.upper == ips }
+            ?: plages.filter { it.upper == ips }.maxByOrNull { it.lower }
+            ?: plages.minByOrNull { abs(it.upper - ips) }
+    }
+
+    private fun creerEncodeur(): MediaCodec {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, taille.width, taille.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, reglages.debit)
+            setInteger(MediaFormat.KEY_FRAME_RATE, reglages.ips)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            // Priorité temps réel et faible latence.
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LATENCY, 1)
+            }
+            // Si la caméra ne fournit plus d'images (scène fixe), on répète la dernière
+            // pour que le PC continue de recevoir un flux régulier.
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / reglages.ips * 3)
+        }
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        enc.setCallback(object : MediaCodec.Callback() {
+            override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
+                // Entrée par Surface : rien à faire.
+            }
+
+            override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                if (arrete) return
+                try {
+                    val tampon = codec.getOutputBuffer(index)
+                    if (tampon != null && info.size > 0) {
+                        tampon.position(info.offset)
+                        tampon.limit(info.offset + info.size)
+                        val donnees = ByteArray(info.size)
+                        tampon.get(donnees)
+                        traiterSortie(donnees, info)
+                    }
+                    codec.releaseOutputBuffer(index, false)
+                } catch (e: IllegalStateException) {
+                    // Encodeur arrêté pendant le traitement : on ignore.
+                }
+            }
+
+            override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                surErreur("erreur de l'encodeur : ${e.diagnosticInfo}")
+            }
+
+            override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                Log.i(TAG, "format de sortie : $format")
+            }
+        }, gestionnaire)
+        enc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        return enc
+    }
+
+    private fun traiterSortie(donnees: ByteArray, info: MediaCodec.BufferInfo) {
+        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+            configCodec = donnees
+            surImage(donnees, Protocole.DRAPEAU_CONFIG, info.presentationTimeUs)
+            return
+        }
+        if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) {
+            val config = configCodec
+            val complet = if (config != null) config + donnees else donnees
+            surImage(complet, Protocole.DRAPEAU_CLE, info.presentationTimeUs)
+        } else {
+            surImage(donnees, 0, info.presentationTimeUs)
+        }
+    }
+
+    @Suppress("DEPRECATION") // createCaptureSession(List<Surface>) reste la voie la plus simple et marche dès l'API 21.
+    private fun demarrerSession(c: CameraDevice, surface: Surface, plageIps: Range<Int>?) {
+        c.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+            override fun onConfigured(s: CameraCaptureSession) {
+                if (arrete) return
+                session = s
+                val requete = c.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                    addTarget(surface)
+                    set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                    if (plageIps != null) set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, plageIps)
+                }
+                try {
+                    s.setRepeatingRequest(requete.build(), null, gestionnaire)
+                } catch (e: Exception) {
+                    surErreur("démarrage de la capture impossible : ${e.message}")
+                }
+            }
+
+            override fun onConfigureFailed(s: CameraCaptureSession) {
+                surErreur("configuration de la caméra refusée pour ${taille.width}x${taille.height}")
+            }
+        }, gestionnaire)
+    }
+
+    companion object {
+        private const val TAG = "PhoneCam"
+    }
+}
