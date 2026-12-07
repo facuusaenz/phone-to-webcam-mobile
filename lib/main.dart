@@ -32,6 +32,14 @@ const _resolutions = [
   ('1080p', 1920, 1080, 8000000),
 ];
 
+/// Niveaux de qualité : (libellé, facteur appliqué au débit conseillé).
+/// « Wi-Fi lent » divise le débit par deux pour les réseaux 2,4 GHz chargés.
+const _qualites = [
+  ('Wi-Fi lent', 0.5),
+  ('Normale', 1.0),
+  ('Haute', 1.5),
+];
+
 class EcranDiffusion extends StatefulWidget {
   const EcranDiffusion({super.key, this.diffusion});
 
@@ -49,6 +57,7 @@ class _EcranDiffusionState extends State<EcranDiffusion> {
   String _camera = 'arriere';
   int _resolution = 1; // 720p
   int _ips = 30;
+  int _qualite = 1; // Normale
   EtatDiffusion _etat = const EtatDiffusion('arrete');
   List<String> _adresses = const [];
   bool _occupe = false;
@@ -95,7 +104,7 @@ class _EcranDiffusionState extends State<EcranDiffusion> {
           largeur: r.$2,
           hauteur: r.$3,
           ips: _ips,
-          debit: r.$4 * _ips ~/ 30,
+          debit: (r.$4 * _ips / 30 * _qualites[_qualite].$2).round(),
         ));
         await _rafraichirAdresses();
       }
@@ -148,6 +157,17 @@ class _EcranDiffusionState extends State<EcranDiffusion> {
               ],
               selected: {_ips},
               onSelectionChanged: _enCours ? null : (s) => setState(() => _ips = s.first),
+            ),
+            const SizedBox(height: 16),
+            Text('Qualité', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            SegmentedButton<int>(
+              segments: [
+                for (var i = 0; i < _qualites.length; i++)
+                  ButtonSegment(value: i, label: Text(_qualites[i].$1)),
+              ],
+              selected: {_qualite},
+              onSelectionChanged: _enCours ? null : (s) => setState(() => _qualite = s.first),
             ),
             const SizedBox(height: 24),
             FilledButton.icon(
