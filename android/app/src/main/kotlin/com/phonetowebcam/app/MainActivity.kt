@@ -1,7 +1,10 @@
 package com.phonetowebcam.app
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.WindowManager
@@ -21,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private val principal = Handler(Looper.getMainLooper())
     private var serveur: ServeurDiffusion? = null
     private var annonce: AnnonceMdns? = null
+    private var verrouWifi: WifiManager.WifiLock? = null
     private var puitsEtat: EventChannel.EventSink? = null
     private var resultatPermission: ((Boolean) -> Unit)? = null
 
@@ -67,11 +71,28 @@ class MainActivity : FlutterActivity() {
         annonce = AnnonceMdns(applicationContext).also { it.annoncer(reglages.port) }
         // L'écran reste allumé pendant la diffusion (pas encore de service en arrière-plan).
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        prendreVerrouWifi()
+    }
+
+    /**
+     * Sans verrou, Android met le Wi-Fi en économie d'énergie : les paquets attendent
+     * le réveil de la puce et la vidéo arrive par à-coups, avec des centaines de ms de retard.
+     */
+    @Suppress("DEPRECATION") // WIFI_MODE_FULL_HIGH_PERF reste le seul choix avant Android 10.
+    private fun prendreVerrouWifi() {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        verrouWifi = wifi.createWifiLock(mode, "phone-to-webcam").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
     }
 
     private fun arreter() {
         annonce?.retirer(); annonce = null
         serveur?.arreter(); serveur = null
+        verrouWifi?.let { if (it.isHeld) it.release() }; verrouWifi = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
