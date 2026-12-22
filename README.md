@@ -8,8 +8,8 @@ en H.264 avec l'encodeur matériel du téléphone et l'envoie au PC
 
 ## Architecture
 
-- `lib/` : interface Flutter (choix de la caméra, de la résolution, des images par seconde,
-  affichage de l'adresse IP et de l'état de la connexion).
+- `lib/` : interface Flutter. `src/ui/ecran_diffusion.dart` : réglages avant la diffusion, puis
+  état, adresse IP et changement de caméra pendant. `src/ui/theme.dart` : couleurs, communes avec le PC.
 - `android/app/src/main/kotlin/com/phonetowebcam/app/` : module natif Kotlin.
   Les images vidéo ne passent jamais par Dart.
   - `CaptureEncodeur.kt` : Camera2 vers l'encodeur H.264 matériel (MediaCodec, entrée par Surface).
@@ -36,7 +36,11 @@ flutter test
 ## Utiliser
 
 1. Ouvre Phone to Webcam, choisis la caméra et la résolution, appuie sur **Démarrer** (autorise la caméra).
-2. Sur le PC, lance `ptw-recepteur --chercher` (Wi-Fi), `--ip <adresse affichée>` ou `--usb`.
+2. Sur le PC, ouvre l'application Phone to Webcam et choisis le téléphone, en Wi-Fi ou en USB
+   (ou lance `ptw-recepteur --chercher`, `--ip <adresse affichée>` ou `--usb`).
+
+Les derniers réglages sont repris au lancement suivant. Pendant la diffusion, **Assombrir l'écran**
+affiche un écran noir à luminosité minimale pour économiser la batterie ; un appui le rallume.
 
 L'écran reste allumé pendant la diffusion : pour l'instant la diffusion s'arrête si
 l'application passe en arrière-plan (un service de premier plan est prévu).

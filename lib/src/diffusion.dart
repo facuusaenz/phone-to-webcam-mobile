@@ -20,6 +20,19 @@ class ReglagesDiffusion {
   final int debit;
   final int port;
 
+  static ReglagesDiffusion depuis(Map<String, Object?> m) {
+    const d = ReglagesDiffusion();
+    int entier(String cle, int defaut) => m[cle] is int ? m[cle]! as int : defaut;
+    return ReglagesDiffusion(
+      camera: m['camera'] == 'avant' ? 'avant' : 'arriere',
+      largeur: entier('largeur', d.largeur),
+      hauteur: entier('hauteur', d.hauteur),
+      ips: entier('ips', d.ips),
+      debit: entier('debit', d.debit),
+      port: entier('port', d.port),
+    );
+  }
+
   Map<String, Object> versMap() => {
         'camera': camera,
         'largeur': largeur,
@@ -60,6 +73,15 @@ class Diffusion {
 
   /// Passe à la caméra "arriere" ou "avant" sans arrêter la diffusion.
   Future<void> changerCamera(String camera) => _methodes.invokeMethod('changerCamera', camera);
+
+  /// Réglages de la dernière diffusion, ou null s'il n'y en a pas encore eu.
+  Future<ReglagesDiffusion?> derniersReglages() async {
+    final m = await _methodes.invokeMapMethod<String, Object?>('derniersReglages');
+    return m == null ? null : ReglagesDiffusion.depuis(m);
+  }
+
+  /// Baisse la luminosité au minimum pendant que l'écran est assombri.
+  Future<void> assombrir(bool actif) => _methodes.invokeMethod('assombrir', actif);
 
   Future<List<String>> adresses() async {
     final liste = await _methodes.invokeListMethod<String>('adresses');

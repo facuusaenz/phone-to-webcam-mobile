@@ -1,5 +1,9 @@
 package com.phonetowebcam.app
 
+import android.content.Context
+import org.json.JSONException
+import org.json.JSONObject
+
 /** Réglages de diffusion choisis dans l'interface Flutter. */
 data class Reglages(
     /** "arriere" ou "avant". */
@@ -11,7 +15,37 @@ data class Reglages(
     val debit: Int = 4_000_000,
     val port: Int = Protocole.PORT_PAR_DEFAUT,
 ) {
+    fun versMap(): Map<String, Any> = mapOf(
+        "camera" to camera,
+        "largeur" to largeur,
+        "hauteur" to hauteur,
+        "ips" to ips,
+        "debit" to debit,
+        "port" to port,
+    )
+
+    /** Garde ces réglages pour le prochain lancement de l'application. */
+    fun enregistrer(contexte: Context) {
+        contexte.getSharedPreferences(FICHIER, Context.MODE_PRIVATE).edit()
+            .putString(CLE, JSONObject(versMap()).toString()).apply()
+    }
+
     companion object {
+        private const val FICHIER = "reglages"
+        private const val CLE = "derniers"
+
+        /** Réglages de la dernière diffusion, ou null. */
+        fun derniers(contexte: Context): Reglages? {
+            val texte = contexte.getSharedPreferences(FICHIER, Context.MODE_PRIVATE).getString(CLE, null)
+                ?: return null
+            return try {
+                val o = JSONObject(texte)
+                depuis(o.keys().asSequence().associateWith { o.get(it) })
+            } catch (_: JSONException) {
+                null
+            }
+        }
+
         fun depuis(args: Map<*, *>?): Reglages {
             val d = Reglages()
             if (args == null) return d

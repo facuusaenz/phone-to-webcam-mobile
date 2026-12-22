@@ -17,7 +17,8 @@ import java.net.NetworkInterface
 
 /**
  * Pont entre l'interface Flutter et le code natif de diffusion.
- *  - canal de méthodes "phone_to_webcam/diffusion" : demarrer, arreter, adresses
+ *  - canal de méthodes "phone_to_webcam/diffusion" : demarrer, arreter, changerCamera,
+ *    adresses, derniersReglages, assombrir
  *  - canal d'événements "phone_to_webcam/etat" : changements d'état de la diffusion
  */
 class MainActivity : FlutterActivity() {
@@ -47,6 +48,7 @@ class MainActivity : FlutterActivity() {
                         } else {
                             try {
                                 demarrer(reglages)
+                                reglages.enregistrer(applicationContext)
                                 resultat.success(null)
                             } catch (e: Exception) {
                                 resultat.error("demarrage", e.message ?: e.toString(), null)
@@ -59,6 +61,8 @@ class MainActivity : FlutterActivity() {
                     (appel.arguments as? String)?.let { serveur?.changerCamera(it) }
                     resultat.success(null)
                 }
+                "derniersReglages" -> resultat.success(Reglages.derniers(applicationContext)?.versMap())
+                "assombrir" -> { assombrir(appel.arguments == true); resultat.success(null) }
                 "adresses" -> resultat.success(adressesIp())
                 else -> resultat.notImplemented()
             }
@@ -90,6 +94,13 @@ class MainActivity : FlutterActivity() {
         verrouWifi = wifi.createWifiLock(mode, "phone-to-webcam").apply {
             setReferenceCounted(false)
             acquire()
+        }
+    }
+
+    /** Luminosité de cette fenêtre seulement : le réglage du téléphone n'est pas touché. */
+    private fun assombrir(actif: Boolean) {
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (actif) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         }
     }
 
