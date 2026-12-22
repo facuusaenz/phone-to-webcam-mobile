@@ -25,7 +25,14 @@ class ApercuCamera private constructor(
 
     /** À appeler une fois la caméra fermée. */
     fun liberer() {
-        principal.post { producteur.release() }
+        principal.post {
+            try {
+                producteur.release()
+            } catch (e: RuntimeException) {
+                // L'interface a disparu entre-temps : le moteur Flutter a déjà détruit la texture.
+                Log.i("PhoneToWebcam", "aperçu déjà libéré par Flutter")
+            }
+        }
     }
 
     companion object {

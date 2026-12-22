@@ -15,6 +15,7 @@ en H.264 avec l'encodeur matériel du téléphone et l'envoie au PC
   Les images vidéo ne passent jamais par Dart.
   - `CaptureEncodeur.kt` : Camera2 vers l'encodeur H.264 matériel (MediaCodec, entrée par Surface).
   - `ApercuCamera.kt` : texture Flutter où la caméra dessine l'aperçu, sans passer par l'encodeur.
+  - `ServiceDiffusion.kt` : service de premier plan qui porte la diffusion, avec sa notification.
   - `ServeurDiffusion.kt` : serveur TCP sur le port 47470, protocole Phone to Webcam v1.
   - `AnnonceMdns.kt` : annonce `_phonetowebcam._tcp` pour la découverte automatique.
   - `Protocole.kt` : format des messages (identique au cœur Rust du PC).
@@ -45,5 +46,6 @@ Les derniers réglages sont repris au lancement suivant. Pendant la diffusion, l
 telle que le PC la reçoit ; **Aperçu** la masque ou la remontre sans toucher à la vidéo envoyée.
 Le bouton de caméra passe de l'arrière à l'avant sans arrêter la diffusion. **Écran noir** éteint presque l'écran pour économiser la batterie ; un appui le rallume.
 
-L'écran reste allumé pendant la diffusion : pour l'instant la diffusion s'arrête si
-l'application passe en arrière-plan (un service de premier plan est prévu).
+La diffusion continue quand on change d'application ou qu'on verrouille le téléphone. Une notification
+le rappelle et permet de l'arrêter ; balayer l'application hors des applications récentes l'arrête aussi.
+Tant que l'application est à l'écran, celui-ci reste allumé.

@@ -29,7 +29,7 @@ class ServeurDiffusion(
     private val contexte: Context,
     private val reglages: Reglages,
     private val creerApercu: (largeur: Int, hauteur: Int) -> ApercuCamera?,
-    /** Appelé avec un état ("attente", "connecte", "erreur", "arrete") et un détail. */
+    /** Appelé avec un état ("attente", "connecte", "deconnecte", "erreur") et un détail. */
     private val surEtat: (etat: String, detail: Map<String, Any?>) -> Unit,
 ) {
     @Volatile private var actif = false
@@ -49,6 +49,20 @@ class ServeurDiffusion(
         apercuActif = actif
         captureCourante?.activerApercu(actif)
     }
+
+    /** Renvoie l'état « connecte » avec la texture actuelle (null hors connexion). */
+    @Volatile private var resignaler: (() -> Unit)? = null
+
+    /** Redonne un aperçu à la capture en cours, pour une interface qui vient de s'ouvrir. */
+    fun rattacherApercu() {
+        // L'ancienne interface l'avait coupé en disparaissant : on reprend le choix de l'utilisateur.
+        apercuActif = Reglages.derniers(contexte)?.apercu ?: true
+        val c = captureCourante ?: return
+        // La création de la texture attend le fil principal : jamais depuis lui.
+        Thread({ if (c.renouvelerApercu(apercuActif)) resignaler?.invoke() }, "ptw-apercu").start()
+    }
+
+    fun detacherApercu() { captureCourante?.retirerApercu() }
 
     /** Change de caméra pendant la connexion en cours (null hors connexion). */
     @Volatile private var basculerConnexion: ((String) -> Unit)? = null
@@ -82,7 +96,6 @@ class ServeurDiffusion(
         actif = false
         try { clientCourant?.close() } catch (_: IOException) {}
         try { ecoute?.close() } catch (_: IOException) {}
-        surEtat("arrete", emptyMap())
     }
 
     private fun boucleEcoute(serveur: ServerSocket) {
@@ -91,7 +104,7 @@ class ServeurDiffusion(
             val client = try {
                 serveur.accept()
             } catch (e: IOException) {
-                if (actif) surEtat("erreur", mapOf("message" to "écoute interrompue : ${e.message}"))
+                if (actif) surEtat("erreur", mapOf("message" to "écoute interrompue : ${e.message}", "fatal" to true))
                 return
             }
             clientCourant = client
@@ -182,6 +195,7 @@ class ServeurDiffusion(
             }
             synchronized(verrou) { Protocole.ecrire(sortie, Protocole.HELLO, hello.toString().toByteArray()) }
             signalerConnecte(capture)
+            resignaler = { captureCourante?.let { signalerConnecte(it) } }
 
             // Changement de caméra : on arrête l'ancienne capture puis on démarre l'autre
             // (beaucoup de téléphones refusent deux caméras ouvertes à la fois). Le nouvel
@@ -283,6 +297,7 @@ class ServeurDiffusion(
         } finally {
             basculerConnexion = null
             captureCourante = null
+            resignaler = null
             synchronized(verrouBascule) { refCapture.get()?.arreter() }
             if (actif && erreurCapture == null) surEtat("deconnecte", emptyMap())
         }

@@ -1,12 +1,8 @@
 package com.phonetowebcam.app
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.net.wifi.WifiManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,28 +13,31 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 /**
- * Pont entre l'interface Flutter et le code natif de diffusion.
+ * Pont entre l'interface Flutter et la diffusion, qui vit dans [ServiceDiffusion] et
+ * continue sans cette activité.
  *  - canal de méthodes "phone_to_webcam/diffusion" : demarrer, arreter, changerCamera,
  *    adresses, derniersReglages, assombrir, apercu
  *  - canal d'événements "phone_to_webcam/etat" : changements d'état de la diffusion
  */
 class MainActivity : FlutterActivity() {
-    private val principal = Handler(Looper.getMainLooper())
-    private var serveur: ServeurDiffusion? = null
-    private var annonce: AnnonceMdns? = null
-    private var verrouWifi: WifiManager.WifiLock? = null
     private var textures: TextureRegistry? = null
-    private var puitsEtat: EventChannel.EventSink? = null
     private var resultatPermission: ((Boolean) -> Unit)? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        textures = flutterEngine.renderer
+        textures = flutterEngine.renderer.also { ServiceDiffusion.attacher(it) }
         val messager = flutterEngine.dartExecutor.binaryMessenger
 
         EventChannel(messager, "phone_to_webcam/etat").setStreamHandler(object : EventChannel.StreamHandler {
-            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) { puitsEtat = events }
-            override fun onCancel(arguments: Any?) { puitsEtat = null }
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                // Reçoit aussitôt l'état d'une diffusion déjà en cours, et plus tard un arrêt
+                // demandé depuis la notification.
+                ServiceDiffusion.ecouteur = {
+                    events?.success(it)
+                    garderEcranAllume(ServiceDiffusion.serveur != null)
+                }
+            }
+            override fun onCancel(arguments: Any?) { ServiceDiffusion.ecouteur = null }
         })
 
         MethodChannel(messager, "phone_to_webcam/diffusion").setMethodCallHandler { appel, resultat ->
@@ -49,26 +48,27 @@ class MainActivity : FlutterActivity() {
                         if (!accordee) {
                             resultat.error("permission", "L'accès à la caméra a été refusé", null)
                         } else {
-                            try {
-                                demarrer(reglages)
-                                reglages.enregistrer(applicationContext)
-                                resultat.success(null)
-                            } catch (e: Exception) {
-                                resultat.error("demarrage", e.message ?: e.toString(), null)
+                            ServiceDiffusion.demarrer(applicationContext, reglages) { erreur ->
+                                if (erreur == null) {
+                                    reglages.enregistrer(applicationContext)
+                                    resultat.success(null)
+                                } else {
+                                    resultat.error("demarrage", erreur.message ?: erreur.toString(), null)
+                                }
                             }
                         }
                     }
                 }
-                "arreter" -> { arreter(); resultat.success(null) }
+                "arreter" -> { ServiceDiffusion.arreter(); resultat.success(null) }
                 "changerCamera" -> {
-                    (appel.arguments as? String)?.let { serveur?.changerCamera(it) }
+                    (appel.arguments as? String)?.let { ServiceDiffusion.serveur?.changerCamera(it) }
                     resultat.success(null)
                 }
                 "derniersReglages" -> resultat.success(Reglages.derniers(applicationContext)?.versMap())
                 "assombrir" -> { assombrir(appel.arguments == true); resultat.success(null) }
                 "apercu" -> {
                     val actif = appel.argument<Boolean>("actif") != false
-                    serveur?.activerApercu(actif)
+                    ServiceDiffusion.serveur?.activerApercu(actif)
                     if (appel.argument<Boolean>("retenir") == true) {
                         Reglages.derniers(applicationContext)?.copy(apercu = actif)?.enregistrer(applicationContext)
                     }
@@ -80,35 +80,10 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun demarrer(reglages: Reglages) {
-        arreter()
-        val creerApercu = { largeur: Int, hauteur: Int ->
-            textures?.let { ApercuCamera.creer(it, principal, largeur, hauteur) }
-        }
-        val s = ServeurDiffusion(applicationContext, reglages, creerApercu) { etat, detail ->
-            principal.post { puitsEtat?.success(mapOf("etat" to etat) + detail) }
-        }
-        s.demarrer()
-        serveur = s
-        annonce = AnnonceMdns(applicationContext).also { it.annoncer(reglages.port) }
-        // L'écran reste allumé pendant la diffusion (pas encore de service en arrière-plan).
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        prendreVerrouWifi()
-    }
-
-    /**
-     * Sans verrou, Android met le Wi-Fi en économie d'énergie : les paquets attendent
-     * le réveil de la puce et la vidéo arrive par à-coups, avec des centaines de ms de retard.
-     */
-    @Suppress("DEPRECATION") // WIFI_MODE_FULL_HIGH_PERF reste le seul choix avant Android 10.
-    private fun prendreVerrouWifi() {
-        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        else WifiManager.WIFI_MODE_FULL_HIGH_PERF
-        verrouWifi = wifi.createWifiLock(mode, "phone-to-webcam").apply {
-            setReferenceCounted(false)
-            acquire()
-        }
+    /** Tant que l'application est à l'écran ; le bouton de verrouillage marche toujours. */
+    private fun garderEcranAllume(actif: Boolean) {
+        if (actif) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     /** Luminosité de cette fenêtre seulement : le réglage du téléphone n'est pas touché. */
@@ -118,30 +93,40 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun arreter() {
-        annonce?.retirer(); annonce = null
-        serveur?.arreter(); serveur = null
-        verrouWifi?.let { if (it.isHeld) it.release() }; verrouWifi = null
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    /**
+     * La touche Retour met l'application en arrière-plan au lieu de la détruire, ce que Flutter
+     * ferait : l'aperçu revient aussitôt et la vidéo n'a pas de coupure.
+     */
+    override fun popSystemNavigator(): Boolean = moveTaskToBack(true)
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        // Avant la destruction du moteur Flutter, qui libère les textures.
+        textures?.let { ServiceDiffusion.detacher(it) }
+        textures = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
-    override fun onDestroy() {
-        arreter()
-        super.onDestroy()
-    }
-
+    /**
+     * Demande la caméra, et les notifications depuis Android 13 pour pouvoir arrêter la
+     * diffusion sans rouvrir l'application. Seule la caméra est indispensable.
+     */
     private fun demanderCamera(suite: (Boolean) -> Unit) {
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            suite(true); return
+        val manquantes = buildList {
+            add(Manifest.permission.CAMERA)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+        }.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (manquantes.isEmpty()) {
+            suite(true)
+            return
         }
         resultatPermission = suite
-        requestPermissions(arrayOf(Manifest.permission.CAMERA), CODE_PERMISSION)
+        requestPermissions(manquantes.toTypedArray(), CODE_PERMISSION)
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, resultats: IntArray) {
         super.onRequestPermissionsResult(code, permissions, resultats)
         if (code == CODE_PERMISSION) {
-            val accordee = resultats.isNotEmpty() && resultats[0] == PackageManager.PERMISSION_GRANTED
+            val accordee = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
             resultatPermission?.invoke(accordee)
             resultatPermission = null
         }

@@ -6,7 +6,10 @@ import 'package:phone_to_webcam/main.dart';
 import 'package:phone_to_webcam/src/diffusion.dart';
 
 class FausseDiffusion implements Diffusion {
-  FausseDiffusion({this.derniers});
+  FausseDiffusion({this.derniers, this.lecture});
+
+  /// Retarde la lecture des derniers réglages.
+  final Future<void>? lecture;
 
   final ReglagesDiffusion? derniers;
   final evenements = StreamController<EtatDiffusion>.broadcast();
@@ -33,7 +36,10 @@ class FausseDiffusion implements Diffusion {
   Future<List<String>> adresses() async => const ['192.168.1.42'];
 
   @override
-  Future<ReglagesDiffusion?> derniersReglages() async => derniers;
+  Future<ReglagesDiffusion?> derniersReglages() async {
+    await lecture;
+    return derniers;
+  }
 
   @override
   Future<void> assombrir(bool actif) async => sombre = actif;
@@ -137,5 +143,28 @@ void main() {
     expect(d.sombre, isFalse);
     expect(find.text('caméra occupée'), findsOneWidget);
     expect(find.text('Démarrer'), findsOneWidget);
+  });
+
+  testWidgets('rouverte pendant une diffusion, garde les réglages pour la suivante', (tester) async {
+    const derniers = ReglagesDiffusion(camera: 'arriere', largeur: 1920, hauteur: 1080, ips: 15, debit: 2000000);
+    final lecture = Completer<void>();
+    final d = FausseDiffusion(derniers: derniers, lecture: lecture.future);
+    await tester.pumpWidget(PhoneToWebcamApp(diffusion: d));
+    // La diffusion en cours s'annonce avant que les réglages soient lus.
+    d.evenements.add(const EtatDiffusion('connecte', {'largeur': 1920, 'hauteur': 1080, 'camera': 'avant'}));
+    await tester.pump();
+    lecture.complete();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('En direct'), findsOneWidget);
+    expect(find.text('Avant'), findsOneWidget, reason: 'la caméra vient de la diffusion');
+
+    // Arrêtée depuis la notification, puis relancée.
+    d.evenements.add(const EtatDiffusion('arrete'));
+    await tester.pump();
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('bouton-diffusion')));
+    await tester.pump();
+    expect(d.demarree?.versMap(), {...derniers.versMap(), 'camera': 'avant'});
   });
 }

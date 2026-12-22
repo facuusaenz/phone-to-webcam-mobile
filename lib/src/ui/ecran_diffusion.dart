@@ -102,10 +102,11 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
 
   Future<void> _reprendreReglages() async {
     final r = await _natif(_diffusion.derniersReglages);
-    if (r == null || !mounted || _enCours) return;
+    if (r == null || !mounted) return;
     setState(() {
-      _camera = r.camera;
       _apercu = r.apercu;
+      // Une diffusion peut déjà tourner en arrière-plan : elle dit elle-même sa caméra.
+      if (!_enCours) _camera = r.camera;
       _ips = r.ips == 15 ? 15 : 30;
       final i = _resolutions.indexWhere((x) => x.$2 == r.largeur && x.$3 == r.hauteur);
       if (i >= 0) _resolution = i;

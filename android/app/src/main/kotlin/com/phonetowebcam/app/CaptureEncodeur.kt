@@ -21,6 +21,8 @@ import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.view.Surface
 import org.json.JSONObject
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -67,6 +69,8 @@ class CaptureEncodeur(
         private set
     @Volatile private var apercuActif = reglages.apercu
     private var apercuDansSession = false
+    private var tailleApercu = Size(reglages.largeur, reglages.hauteur)
+    private var plageIps: Range<Int>? = null
 
     /** Angle du capteur, pour annuler le redressement fait par Flutter sur d'anciens Android. */
     var angleCapteur = 0
@@ -93,8 +97,9 @@ class CaptureEncodeur(
         )
 
         angleCapteur = caracteristiques.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-        val ta = choisirTailleApercu(carte.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray())
-        apercu = creerApercu(ta.width, ta.height)
+        tailleApercu = choisirTailleApercu(carte.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray())
+        this.plageIps = plageIps
+        apercu = creerApercu(tailleApercu.width, tailleApercu.height)
 
         val enc = creerEncodeur()
         encodeur = enc
@@ -134,6 +139,64 @@ class CaptureEncodeur(
                 Log.w(TAG, "changement d'aperçu refusé", e)
             }
         }
+    }
+
+    /**
+     * L'interface va disparaître avec sa texture : la caméra cesse d'y dessiner, puis la
+     * session est refaite sans elle. Bloque (brièvement) jusqu'à ce que ce soit sans danger.
+     */
+    fun retirerApercu() {
+        val ancien = apercu ?: return
+        val fini = CountDownLatch(1)
+        gestionnaire.post {
+            try {
+                requete?.removeTarget(ancien.surface)
+                apercu = null
+                refaireSession()
+            } catch (e: Exception) {
+                Log.w(TAG, "retrait de l'aperçu", e)
+            } finally {
+                ancien.liberer()
+                fini.countDown()
+            }
+        }
+        fini.await(500, TimeUnit.MILLISECONDS)
+    }
+
+    /** Crée une texture pour une nouvelle interface. Pas depuis le fil principal. */
+    fun renouvelerApercu(actif: Boolean): Boolean {
+        if (arrete || apercu != null) return false
+        val nouveau = creerApercu(tailleApercu.width, tailleApercu.height) ?: return false
+        val apercuPret = CountDownLatch(1)
+        val pris = gestionnaire.post {
+            if (arrete) {
+                nouveau.liberer()
+                return@post
+            }
+            apercuActif = actif
+            apercu = nouveau
+            try {
+                refaireSession()
+            } catch (e: Exception) {
+                Log.w(TAG, "reprise de l'aperçu", e)
+            }
+            apercuPret.countDown()
+        }
+        if (!pris) {
+            nouveau.liberer()
+            return false
+        }
+        apercuPret.await(1, TimeUnit.SECONDS)
+        return apercu === nouveau
+    }
+
+    /** Remplace la session en gardant la caméra et l'encodeur : à peine quelques images perdues. */
+    private fun refaireSession() {
+        val c = camera ?: return
+        val s = surfaceEntree ?: return
+        session = null
+        apercuDansSession = false
+        demarrerSession(c, s, plageIps)
     }
 
     /** Même forme que la vidéo envoyée, 1280 de large au plus : assez pour un écran de téléphone. */
