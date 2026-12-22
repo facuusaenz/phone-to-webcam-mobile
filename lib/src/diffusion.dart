@@ -9,6 +9,7 @@ class ReglagesDiffusion {
     this.ips = 30,
     this.debit = 4000000,
     this.port = portParDefaut,
+    this.apercu = true,
   });
 
   static const int portParDefaut = 47470;
@@ -20,6 +21,9 @@ class ReglagesDiffusion {
   final int debit;
   final int port;
 
+  /// Montrer sur le téléphone la vidéo envoyée.
+  final bool apercu;
+
   static ReglagesDiffusion depuis(Map<String, Object?> m) {
     const d = ReglagesDiffusion();
     int entier(String cle, int defaut) => m[cle] is int ? m[cle]! as int : defaut;
@@ -30,6 +34,7 @@ class ReglagesDiffusion {
       ips: entier('ips', d.ips),
       debit: entier('debit', d.debit),
       port: entier('port', d.port),
+      apercu: m['apercu'] != false,
     );
   }
 
@@ -40,6 +45,7 @@ class ReglagesDiffusion {
         'ips': ips,
         'debit': debit,
         'port': port,
+        'apercu': apercu,
       };
 }
 
@@ -82,6 +88,11 @@ class Diffusion {
 
   /// Baisse la luminosité au minimum pendant que l'écran est assombri.
   Future<void> assombrir(bool actif) => _methodes.invokeMethod('assombrir', actif);
+
+  /// Montre ou cache l'aperçu sans toucher à la vidéo envoyée au PC.
+  /// [retenir] : garder ce choix pour les prochaines diffusions.
+  Future<void> apercu(bool actif, {bool retenir = false}) =>
+      _methodes.invokeMethod('apercu', {'actif': actif, 'retenir': retenir});
 
   Future<List<String>> adresses() async {
     final liste = await _methodes.invokeListMethod<String>('adresses');

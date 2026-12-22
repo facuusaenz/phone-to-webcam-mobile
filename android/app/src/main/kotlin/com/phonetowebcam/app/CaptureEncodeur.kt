@@ -18,6 +18,7 @@ import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.view.Surface
 import org.json.JSONObject
 import kotlin.math.abs
@@ -34,6 +35,8 @@ class CaptureEncodeur(
     private val reglages: Reglages,
     private val surImage: (donnees: ByteArray, drapeaux: Int, ptsUs: Long) -> Unit,
     private val surErreur: (String) -> Unit,
+    /** Crée la texture d'aperçu à la taille donnée (null : pas d'aperçu possible). */
+    private val creerApercu: (largeur: Int, hauteur: Int) -> ApercuCamera? = { _, _ -> null },
 ) {
     private val fil = HandlerThread("ptw-camera").apply { start() }
     private val gestionnaire = Handler(fil.looper)
@@ -59,6 +62,16 @@ class CaptureEncodeur(
     private var expositionPas = 0f
     @Volatile private var arrete = false
 
+    /** Texture d'aperçu, toujours dans la session ; [apercuActif] dit si la caméra y dessine. */
+    @Volatile var apercu: ApercuCamera? = null
+        private set
+    @Volatile private var apercuActif = reglages.apercu
+    private var apercuDansSession = false
+
+    /** Angle du capteur, pour annuler le redressement fait par Flutter sur d'anciens Android. */
+    var angleCapteur = 0
+        private set
+
     /** Taille réellement utilisée (peut différer de la taille demandée). */
     var taille: Size = Size(reglages.largeur, reglages.hauteur)
         private set
@@ -78,6 +91,10 @@ class CaptureEncodeur(
         val plageIps = choisirPlageIps(
             caracteristiques.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
         )
+
+        angleCapteur = caracteristiques.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val ta = choisirTailleApercu(carte.getOutputSizes(SurfaceTexture::class.java) ?: emptyArray())
+        apercu = creerApercu(ta.width, ta.height)
 
         val enc = creerEncodeur()
         encodeur = enc
@@ -103,6 +120,26 @@ class CaptureEncodeur(
             }
         }, gestionnaire)
     }
+
+    /**
+     * Montre ou cache l'aperçu. La session ne change pas, seulement la requête répétée :
+     * la vidéo envoyée au PC n'est pas interrompue.
+     */
+    fun activerApercu(actif: Boolean) {
+        apercuActif = actif
+        gestionnaire.post {
+            try {
+                appliquerControles()
+            } catch (e: Exception) {
+                Log.w(TAG, "changement d'aperçu refusé", e)
+            }
+        }
+    }
+
+    /** Même forme que la vidéo envoyée, 1280 de large au plus : assez pour un écran de téléphone. */
+    private fun choisirTailleApercu(tailles: Array<Size>): Size =
+        tailles.filter { it.width <= 1280 && it.width * taille.height == it.height * taille.width }
+            .maxByOrNull { it.width } ?: taille
 
     /** Débit actuel de l'encodeur en bits par seconde (modifiable par le PC). */
     @Volatile var debit: Int = reglages.debit
@@ -177,6 +214,9 @@ class CaptureEncodeur(
     private fun appliquerControles() {
         val r = requete ?: return
         val s = session ?: return
+        apercu?.takeIf { apercuDansSession }?.let {
+            if (apercuActif) r.addTarget(it.surface) else r.removeTarget(it.surface)
+        }
         r.set(CaptureRequest.CONTROL_AF_MODE,
             if (focusContinu) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
             else CaptureRequest.CONTROL_AF_MODE_AUTO) // AUTO sans déclenchement : l'objectif ne bouge plus.
@@ -215,6 +255,7 @@ class CaptureEncodeur(
         try { encodeur?.stop() } catch (_: Exception) {}
         try { encodeur?.release() } catch (_: Exception) {}
         surfaceEntree?.release()
+        apercu?.liberer(); apercu = null
         session = null; camera = null; encodeur = null; surfaceEntree = null; requete = null
         fil.quitSafely()
     }
@@ -334,11 +375,13 @@ class CaptureEncodeur(
     }
 
     @Suppress("DEPRECATION") // createCaptureSession(List<Surface>) reste la voie la plus simple et marche dès l'API 21.
-    private fun demarrerSession(c: CameraDevice, surface: Surface, plageIps: Range<Int>?) {
-        c.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+    private fun demarrerSession(c: CameraDevice, surface: Surface, plageIps: Range<Int>?, avecApercu: Boolean = true) {
+        val surfaceApercu = if (avecApercu) apercu?.surface else null
+        c.createCaptureSession(listOfNotNull(surface, surfaceApercu), object : CameraCaptureSession.StateCallback() {
             override fun onConfigured(s: CameraCaptureSession) {
                 if (arrete) return
                 session = s
+                apercuDansSession = surfaceApercu != null
                 requete = c.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                     addTarget(surface)
                     set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
@@ -352,6 +395,13 @@ class CaptureEncodeur(
             }
 
             override fun onConfigureFailed(s: CameraCaptureSession) {
+                if (arrete) return
+                if (surfaceApercu != null) {
+                    // Caméra trop limitée pour deux sorties : la vidéo du PC passe avant l'aperçu.
+                    Log.w(TAG, "aperçu refusé par la caméra, diffusion sans aperçu")
+                    demarrerSession(c, surface, plageIps, avecApercu = false)
+                    return
+                }
                 surErreur("configuration de la caméra refusée pour ${taille.width}x${taille.height}")
             }
         }, gestionnaire)

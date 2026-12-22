@@ -14,6 +14,8 @@ data class Reglages(
     /** Débit cible en bits par seconde. */
     val debit: Int = 4_000_000,
     val port: Int = Protocole.PORT_PAR_DEFAUT,
+    /** Montrer sur le téléphone la vidéo envoyée. */
+    val apercu: Boolean = true,
 ) {
     fun versMap(): Map<String, Any> = mapOf(
         "camera" to camera,
@@ -22,6 +24,7 @@ data class Reglages(
         "ips" to ips,
         "debit" to debit,
         "port" to port,
+        "apercu" to apercu,
     )
 
     /** Garde ces réglages pour le prochain lancement de l'application. */
@@ -56,6 +59,7 @@ data class Reglages(
                 ips = (args["ips"] as? Number)?.toInt() ?: d.ips,
                 debit = (args["debit"] as? Number)?.toInt() ?: d.debit,
                 port = (args["port"] as? Number)?.toInt() ?: d.port,
+                apercu = args["apercu"] as? Boolean ?: d.apercu,
             )
         }
     }

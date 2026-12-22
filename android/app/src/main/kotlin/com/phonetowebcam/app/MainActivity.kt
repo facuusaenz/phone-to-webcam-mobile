@@ -12,13 +12,14 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.view.TextureRegistry
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
 /**
  * Pont entre l'interface Flutter et le code natif de diffusion.
  *  - canal de méthodes "phone_to_webcam/diffusion" : demarrer, arreter, changerCamera,
- *    adresses, derniersReglages, assombrir
+ *    adresses, derniersReglages, assombrir, apercu
  *  - canal d'événements "phone_to_webcam/etat" : changements d'état de la diffusion
  */
 class MainActivity : FlutterActivity() {
@@ -26,11 +27,13 @@ class MainActivity : FlutterActivity() {
     private var serveur: ServeurDiffusion? = null
     private var annonce: AnnonceMdns? = null
     private var verrouWifi: WifiManager.WifiLock? = null
+    private var textures: TextureRegistry? = null
     private var puitsEtat: EventChannel.EventSink? = null
     private var resultatPermission: ((Boolean) -> Unit)? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        textures = flutterEngine.renderer
         val messager = flutterEngine.dartExecutor.binaryMessenger
 
         EventChannel(messager, "phone_to_webcam/etat").setStreamHandler(object : EventChannel.StreamHandler {
@@ -63,6 +66,14 @@ class MainActivity : FlutterActivity() {
                 }
                 "derniersReglages" -> resultat.success(Reglages.derniers(applicationContext)?.versMap())
                 "assombrir" -> { assombrir(appel.arguments == true); resultat.success(null) }
+                "apercu" -> {
+                    val actif = appel.argument<Boolean>("actif") != false
+                    serveur?.activerApercu(actif)
+                    if (appel.argument<Boolean>("retenir") == true) {
+                        Reglages.derniers(applicationContext)?.copy(apercu = actif)?.enregistrer(applicationContext)
+                    }
+                    resultat.success(null)
+                }
                 "adresses" -> resultat.success(adressesIp())
                 else -> resultat.notImplemented()
             }
@@ -71,7 +82,10 @@ class MainActivity : FlutterActivity() {
 
     private fun demarrer(reglages: Reglages) {
         arreter()
-        val s = ServeurDiffusion(applicationContext, reglages) { etat, detail ->
+        val creerApercu = { largeur: Int, hauteur: Int ->
+            textures?.let { ApercuCamera.creer(it, principal, largeur, hauteur) }
+        }
+        val s = ServeurDiffusion(applicationContext, reglages, creerApercu) { etat, detail ->
             principal.post { puitsEtat?.success(mapOf("etat" to etat) + detail) }
         }
         s.demarrer()

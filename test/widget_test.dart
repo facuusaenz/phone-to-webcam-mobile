@@ -37,6 +37,11 @@ class FausseDiffusion implements Diffusion {
 
   @override
   Future<void> assombrir(bool actif) async => sombre = actif;
+
+  final apercus = <(bool, bool)>[];
+
+  @override
+  Future<void> apercu(bool actif, {bool retenir = false}) async => apercus.add((actif, retenir));
 }
 
 void main() {
@@ -46,7 +51,6 @@ void main() {
     expect(find.text('Phone to Webcam'), findsOneWidget);
     expect(find.text('Arrière'), findsOneWidget);
     expect(find.text('720p'), findsOneWidget);
-    expect(find.text('Diffusion arrêtée'), findsOneWidget);
     // Toujours visible, sans faire défiler.
     expect(find.text('Démarrer').hitTestable(), findsOneWidget);
   });
@@ -68,20 +72,63 @@ void main() {
     expect(find.text('192.168.1.42'), findsOneWidget);
     expect(find.text('Résolution'), findsNothing);
 
-    d.evenements.add(const EtatDiffusion('connecte', {'pc': 'pc', 'largeur': 1920, 'hauteur': 1080, 'camera': 'avant'}));
+    EtatDiffusion connecte(String camera, int texture) => EtatDiffusion('connecte', {
+      'pc': 'pc (127.0.0.1)',
+      'largeur': 1920,
+      'hauteur': 1080,
+      'camera': camera,
+      'texture': texture,
+      'angle': 0,
+    });
+    d.evenements.add(connecte('avant', 7));
     await tester.pump();
     await tester.pump();
     expect(find.text('En direct'), findsOneWidget);
-    await tester.tap(find.text('Arrière'));
+    expect(find.text('1920x1080, USB'), findsOneWidget);
+    expect(tester.widget<Texture>(find.byType(Texture)).textureId, 7);
+
+    // Changement de caméra sans arrêter : un seul à la fois, puis la nouvelle image.
+    await tester.tap(find.byKey(const Key('changer-camera')));
+    await tester.pump();
     expect(d.camera, 'arriere');
+    expect(find.text('Changement de caméra'), findsOneWidget);
+    d.camera = null;
+    await tester.tap(find.byKey(const Key('changer-camera')), warnIfMissed: false);
+    expect(d.camera, isNull);
+    d.evenements.add(connecte('arriere', 8));
+    await tester.pump();
+    await tester.pump();
+    expect(tester.widget<Texture>(find.byType(Texture)).textureId, 8);
+    expect(find.text('Arrière'), findsOneWidget);
+
+    // Aperçu masqué puis remontré, choix retenu.
+    await tester.tap(find.byKey(const Key('apercu')));
+    await tester.pump();
+    expect(d.apercus.last, (false, true));
+    expect(find.byType(Texture), findsNothing);
+    expect(find.text('Aperçu masqué'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('apercu')));
+    await tester.pump();
+    expect(d.apercus.last, (true, true));
+    expect(find.byType(Texture), findsOneWidget);
+
+    // Téléphone à l'horizontale : tout tient, commandes comprises.
+    tester.view.physicalSize = const Size(640, 360);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(Texture), findsOneWidget);
+    tester.view.physicalSize = const Size(360, 640);
+    await tester.pump();
 
     // Écran noir : un appui le rallume, une erreur aussi.
     await tester.tap(find.byKey(const Key('assombrir')));
     await tester.pump();
     expect(d.sombre, isTrue);
+    expect(d.apercus.last, (false, false), reason: 'pas d\'aperçu derrière l\'écran noir');
     await tester.tap(find.byKey(const Key('ecran-sombre')));
     await tester.pump();
     expect(d.sombre, isFalse);
+    expect(d.apercus.last, (true, false));
     await tester.tap(find.byKey(const Key('assombrir')));
     await tester.pump();
     d.evenements.add(const EtatDiffusion('erreur', {'message': 'caméra occupée'}));

@@ -4,7 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../diffusion.dart';
-import 'theme.dart';
+import 'scene.dart';
 
 /// Résolutions proposées : (libellé, largeur, hauteur, débit conseillé).
 const _resolutions = [
@@ -21,8 +21,7 @@ const _qualites = [
   ('Haute', 1.5),
 ];
 
-/// Écran unique : réglages avant la diffusion, puis état et adresse pendant.
-/// Le bouton Démarrer / Arrêter reste toujours visible en bas.
+/// Réglages avant la diffusion, puis [SceneDiffusion] pendant.
 class EcranDiffusion extends StatefulWidget {
   const EcranDiffusion({super.key, this.diffusion});
 
@@ -44,6 +43,10 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
   List<String> _adresses = const [];
   bool _occupe = false;
   bool _sombre = false;
+  bool _apercu = true;
+
+  /// Changement de caméra demandé, pas encore confirmé par le code natif.
+  bool _changement = false;
 
   bool get _enCours => _etat.etat != 'arrete' && _etat.etat != 'erreur';
 
@@ -55,6 +58,7 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
       (e) {
         setState(() {
           _etat = e;
+          _changement = false;
           // La caméra peut aussi être changée depuis le PC.
           final camera = e.detail['camera'];
           if (camera == 'arriere' || camera == 'avant') _camera = camera as String;
@@ -79,6 +83,10 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Le Wi-Fi a pu changer pendant que l'application était en arrière-plan.
     if (state == AppLifecycleState.resumed) _rafraichirAdresses();
+    // Inutile de dessiner un aperçu que personne ne voit.
+    if (state == AppLifecycleState.resumed || state == AppLifecycleState.paused) {
+      _reglerApercu(visible: state == AppLifecycleState.resumed);
+    }
   }
 
   /// Appelle le code natif ; sans module natif (tests, iOS pas encore fait), ne fait rien.
@@ -97,6 +105,7 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
     if (r == null || !mounted || _enCours) return;
     setState(() {
       _camera = r.camera;
+      _apercu = r.apercu;
       _ips = r.ips == 15 ? 15 : 30;
       final i = _resolutions.indexWhere((x) => x.$2 == r.largeur && x.$3 == r.hauteur);
       if (i >= 0) _resolution = i;
@@ -127,6 +136,7 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
           hauteur: r.$3,
           ips: _ips,
           debit: _debit(_resolution, _ips, _qualites[_qualite].$2),
+          apercu: _apercu,
         ));
         await _rafraichirAdresses();
       }
@@ -141,51 +151,120 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
     setState(() => _sombre = actif);
     SystemChrome.setEnabledSystemUIMode(actif ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge);
     _natif(() => _diffusion.assombrir(actif));
+    _reglerApercu(visible: !actif);
+  }
+
+  /// La caméra dessine l'aperçu seulement s'il est voulu et visible.
+  void _reglerApercu({required bool visible, bool retenir = false}) {
+    if (_enCours) _natif(() => _diffusion.apercu(_apercu && visible, retenir: retenir));
+  }
+
+  void _basculerApercu() {
+    setState(() => _apercu = !_apercu);
+    _reglerApercu(visible: true, retenir: true);
   }
 
   void _choisirCamera(String camera) {
-    setState(() => _camera = camera);
-    // Pendant la diffusion, la vidéo reprend sur l'autre caméra sans couper.
+    setState(() {
+      _camera = camera;
+      _changement = _etat.etat == 'connecte';
+    });
+    // Pendant la diffusion, la vidéo reprend sur l'autre caméra sans couper la connexion.
     if (_enCours) _natif(() => _diffusion.changerCamera(camera));
   }
 
   @override
   Widget build(BuildContext context) {
     if (_sombre) return _EcranSombre(surReveil: () => _assombrir(false));
-    final couleurs = Theme.of(context).colorScheme;
+    if (_enCours) {
+      return SceneDiffusion(
+        etat: _etat,
+        camera: _camera,
+        changement: _changement,
+        apercu: _apercu,
+        adresses: _adresses,
+        occupe: _occupe,
+        surCamera: () => _choisirCamera(_camera == 'avant' ? 'arriere' : 'avant'),
+        surApercu: _basculerApercu,
+        surAssombrir: () => _assombrir(true),
+        surActualiser: _rafraichirAdresses,
+        surArreter: _basculer,
+      );
+    }
+    final theme = Theme.of(context);
+    final couleurs = theme.colorScheme;
+    final erreur = _etat.etat == 'erreur';
     return Scaffold(
       body: SafeArea(
         child: Column(
           children: [
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                padding: const EdgeInsets.fromLTRB(20, 24, 20, 24),
                 children: [
                   Text(
-                    'Phone to Webcam',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(color: couleurs.onSurfaceVariant),
+                    erreur ? 'Diffusion interrompue' : 'Phone to Webcam',
+                    style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700),
                   ),
-                  const SizedBox(height: 12),
-                  _Etat(etat: _etat),
-                  const SizedBox(height: 24),
-                  if (_enCours) ..._pendant() else ..._avant(),
+                  const SizedBox(height: 6),
+                  Text(
+                    erreur ? '${_etat.detail['message'] ?? 'Erreur inconnue'}' : 'Ton téléphone devient la webcam du PC.',
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      color: erreur ? couleurs.error : couleurs.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 28),
+                  Row(
+                    children: [
+                      for (final (cle, nom, icone) in const [
+                        ('arriere', 'Arrière', Icons.camera_rear_outlined),
+                        ('avant', 'Avant', Icons.camera_front_outlined),
+                      ]) ...[
+                        if (cle == 'avant') const SizedBox(width: 12),
+                        Expanded(
+                          child: _TuileCamera(
+                            nom: nom,
+                            icone: icone,
+                            choisie: _camera == cle,
+                            surChoix: () => _choisirCamera(cle),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 28),
+                  _Choix<int>(
+                    titre: 'Résolution',
+                    valeurs: {for (final (i, r) in _resolutions.indexed) i: r.$1},
+                    choisie: _resolution,
+                    surChoix: (v) => setState(() => _resolution = v),
+                  ),
+                  _Choix<int>(
+                    titre: 'Images par seconde',
+                    valeurs: const {15: '15', 30: '30'},
+                    choisie: _ips,
+                    surChoix: (v) => setState(() => _ips = v),
+                  ),
+                  _Choix<int>(
+                    titre: 'Qualité',
+                    valeurs: {for (final (i, q) in _qualites.indexed) i: q.$1},
+                    choisie: _qualite,
+                    surChoix: (v) => setState(() => _qualite = v),
+                  ),
                 ],
               ),
             ),
-            const Divider(),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
-              child: FilledButton.icon(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: FilledButton(
                 key: const Key('bouton-diffusion'),
                 onPressed: _occupe ? null : _basculer,
-                icon: Icon(_enCours ? Icons.stop : Icons.videocam),
-                label: Text(_enCours ? 'Arrêter' : 'Démarrer'),
                 style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(56),
-                  textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-                  backgroundColor: _enCours ? couleurs.error : null,
-                  foregroundColor: _enCours ? couleurs.onError : null,
+                  minimumSize: const Size.fromHeight(60),
+                  shape: const StadiumBorder(),
+                  textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
                 ),
+                child: const Text('Démarrer'),
               ),
             ),
           ],
@@ -193,155 +272,45 @@ class _EcranDiffusionState extends State<EcranDiffusion> with WidgetsBindingObse
       ),
     );
   }
-
-  Widget _choixCamera() => _Choix<String>(
-    titre: 'Caméra',
-    valeurs: const {'arriere': 'Arrière', 'avant': 'Avant'},
-    icones: const {'arriere': Icons.camera_rear, 'avant': Icons.camera_front},
-    choisie: _camera,
-    surChoix: _choisirCamera,
-  );
-
-  List<Widget> _avant() => [
-    _choixCamera(),
-    _Choix<int>(
-      titre: 'Résolution',
-      valeurs: {for (final (i, r) in _resolutions.indexed) i: r.$1},
-      choisie: _resolution,
-      surChoix: (v) => setState(() => _resolution = v),
-    ),
-    _Choix<int>(
-      titre: 'Images par seconde',
-      valeurs: const {15: '15', 30: '30'},
-      choisie: _ips,
-      surChoix: (v) => setState(() => _ips = v),
-    ),
-    _Choix<int>(
-      titre: 'Qualité',
-      valeurs: {for (final (i, q) in _qualites.indexed) i: q.$1},
-      choisie: _qualite,
-      surChoix: (v) => setState(() => _qualite = v),
-    ),
-  ];
-
-  List<Widget> _pendant() => [
-    if (_etat.etat != 'connecte') ...[
-      _Adresse(adresses: _adresses, surActualiser: _rafraichirAdresses),
-      const SizedBox(height: 24),
-    ],
-    _choixCamera(),
-    OutlinedButton.icon(
-      key: const Key('assombrir'),
-      onPressed: () => _assombrir(true),
-      icon: const Icon(Icons.dark_mode_outlined),
-      label: const Text('Assombrir l\'écran'),
-      style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(48)),
-    ),
-    const SizedBox(height: 8),
-    Text(
-      'La diffusion continue écran noir, avec moins de batterie et de chaleur. '
-      'Elle s\'arrête si tu quittes l\'application.',
-      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-    ),
-  ];
 }
 
-/// Où en est la diffusion, en une phrase.
-class _Etat extends StatelessWidget {
-  const _Etat({required this.etat});
+/// Grande tuile pour choisir la caméra de départ.
+class _TuileCamera extends StatelessWidget {
+  const _TuileCamera({required this.nom, required this.icone, required this.choisie, required this.surChoix});
 
-  final EtatDiffusion etat;
+  final String nom;
+  final IconData icone;
+  final bool choisie;
+  final VoidCallback surChoix;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final couleurs = theme.colorScheme;
-    final d = etat.detail;
-    final (couleur, titre, detail) = switch (etat.etat) {
-      'attente' || 'deconnecte' => (couleurs.primary, 'En attente du PC', 'La caméra démarrera dès que le PC se connecte.'),
-      'connecte' => (
-        couleurAntenne,
-        'En direct',
-        [
-          // Par le câble, adb fait passer la connexion par l'adresse locale.
-          'Vers ${'${d['pc'] ?? 'le PC'}'.replaceAll('(127.0.0.1)', '(USB)')}',
-          if (d['largeur'] != null) '${d['largeur']}x${d['hauteur']}',
-        ].join('\n'),
-      ),
-      'erreur' => (couleurs.error, 'Diffusion interrompue', '${d['message'] ?? 'Erreur inconnue'}'),
-      _ => (couleurs.outline, 'Diffusion arrêtée', 'Choisis tes réglages puis appuie sur Démarrer.'),
-    };
+    final couleurs = Theme.of(context).colorScheme;
+    final texte = choisie ? couleurs.onPrimary : couleurs.onSurface;
     return Semantics(
-      liveRegion: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(width: 12, height: 12, decoration: BoxDecoration(color: couleur, shape: BoxShape.circle)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(titre, style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            detail,
-            style: theme.textTheme.bodyLarge?.copyWith(
-              color: etat.etat == 'erreur' ? couleurs.error : couleurs.onSurfaceVariant,
+      button: true,
+      selected: choisie,
+      label: 'Caméra $nom',
+      onTap: surChoix,
+      excludeSemantics: true,
+      child: Material(
+        color: choisie ? couleurs.primary : couleurs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: surChoix,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icone, size: 34, color: texte),
+                const SizedBox(height: 22),
+                Text(nom, style: TextStyle(color: texte, fontSize: 17, fontWeight: FontWeight.w600)),
+              ],
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Comment rejoindre ce téléphone depuis le PC.
-class _Adresse extends StatelessWidget {
-  const _Adresse({required this.adresses, required this.surActualiser});
-
-  final List<String> adresses;
-  final VoidCallback surActualiser;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final couleurs = theme.colorScheme;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 16),
-      decoration: BoxDecoration(
-        border: Border.all(color: couleurs.outlineVariant),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text('Sur le PC, ouvre Phone to Webcam', style: theme.textTheme.titleSmall)),
-              IconButton(tooltip: 'Actualiser l\'adresse', icon: const Icon(Icons.refresh), onPressed: surActualiser),
-            ],
-          ),
-          Text(
-            adresses.isEmpty
-                ? 'Pas de réseau : connecte le téléphone au Wi-Fi, ou branche le câble et choisis USB sur le PC.'
-                : 'Choisis ce téléphone dans la liste, en Wi-Fi ou en USB. S\'il n\'y est pas, saisis cette adresse :',
-            style: theme.textTheme.bodyMedium?.copyWith(color: couleurs.onSurfaceVariant),
-          ),
-          for (final a in adresses)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: SelectableText(
-                a,
-                style: theme.textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -354,12 +323,10 @@ class _Choix<T> extends StatelessWidget {
     required this.valeurs,
     required this.choisie,
     required this.surChoix,
-    this.icones = const {},
   });
 
   final String titre;
   final Map<T, String> valeurs;
-  final Map<T, IconData> icones;
   final T choisie;
   final ValueChanged<T> surChoix;
 
@@ -377,11 +344,7 @@ class _Choix<T> extends StatelessWidget {
             style: const ButtonStyle(minimumSize: WidgetStatePropertyAll(Size(0, 48))),
             segments: [
               for (final MapEntry(:key, :value) in valeurs.entries)
-                ButtonSegment(
-                  value: key,
-                  label: Text(value),
-                  icon: icones.containsKey(key) ? Icon(icones[key]) : null,
-                ),
+                ButtonSegment(value: key, label: Text(value)),
             ],
             selected: {choisie},
             onSelectionChanged: (s) => surChoix(s.first),

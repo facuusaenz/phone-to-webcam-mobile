@@ -3,8 +3,11 @@ import 'package:material_ui/material_ui.dart';
 /// Mêmes couleurs que l'application PC.
 const couleurAccentSombre = Color(0xFF6FD0C8);
 
-/// Voyant « à l'antenne » : le PC reçoit la vidéo.
-const couleurAntenne = Color(0xFFE5383B);
+/// Fond de l'écran de diffusion, comme la zone vidéo du PC.
+const couleurScene = Color(0xFF0C0F10);
+const couleurSceneBarre = Color(0xFF1D2425);
+const couleurSceneTexte = Color(0xFFE3E8E7);
+const couleurSceneTexteDoux = Color(0xFFA3AEAD);
 
 ThemeData themeApplication(Brightness luminosite) {
   final sombre = luminosite == Brightness.dark;

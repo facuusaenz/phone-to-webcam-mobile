@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
 class ServeurDiffusion(
     private val contexte: Context,
     private val reglages: Reglages,
+    private val creerApercu: (largeur: Int, hauteur: Int) -> ApercuCamera?,
     /** Appelé avec un état ("attente", "connecte", "erreur", "arrete") et un détail. */
     private val surEtat: (etat: String, detail: Map<String, Any?>) -> Unit,
 ) {
@@ -39,6 +40,15 @@ class ServeurDiffusion(
     /** Caméra utilisée ("arriere" ou "avant"), gardée d'une connexion à l'autre. */
     @Volatile var camera: String = reglages.camera
         private set
+
+    /** Aperçu affiché sur le téléphone, gardé d'une connexion à l'autre. */
+    @Volatile private var apercuActif = reglages.apercu
+    @Volatile private var captureCourante: CaptureEncodeur? = null
+
+    fun activerApercu(actif: Boolean) {
+        apercuActif = actif
+        captureCourante?.activerApercu(actif)
+    }
 
     /** Change de caméra pendant la connexion en cours (null hors connexion). */
     @Volatile private var basculerConnexion: ((String) -> Unit)? = null
@@ -142,7 +152,16 @@ class ServeurDiffusion(
             try { client.close() } catch (_: IOException) {}
         }
         fun creerCapture(cam: String, debit: Int) =
-            CaptureEncodeur(contexte, reglages.copy(camera = cam, debit = debit), surImage, surErreur)
+            CaptureEncodeur(contexte, reglages.copy(camera = cam, debit = debit, apercu = apercuActif),
+                surImage, surErreur, creerApercu).also { captureCourante = it }
+        fun signalerConnecte(c: CaptureEncodeur) = surEtat("connecte", mapOf(
+            "pc" to "$nomPc (${client.inetAddress.hostAddress})",
+            "largeur" to c.taille.width,
+            "hauteur" to c.taille.height,
+            "camera" to c.nomCamera,
+            "texture" to c.apercu?.id,
+            "angle" to if (c.apercu?.redressee == true) c.angleCapteur else 0,
+        ))
 
         val capture = creerCapture(camera, reglages.debit)
         refCapture.set(capture)
@@ -162,12 +181,7 @@ class ServeurDiffusion(
                 put("controles", capture.controles())
             }
             synchronized(verrou) { Protocole.ecrire(sortie, Protocole.HELLO, hello.toString().toByteArray()) }
-            surEtat("connecte", mapOf(
-                "pc" to "$nomPc (${client.inetAddress.hostAddress})",
-                "largeur" to capture.taille.width,
-                "hauteur" to capture.taille.height,
-                "camera" to capture.nomCamera,
-            ))
+            signalerConnecte(capture)
 
             // Changement de caméra : on arrête l'ancienne capture puis on démarre l'autre
             // (beaucoup de téléphones refusent deux caméras ouvertes à la fois). Le nouvel
@@ -188,12 +202,7 @@ class ServeurDiffusion(
                                 Protocole.ecrire(sortie, Protocole.STATUS,
                                     statut(suivante).toString().toByteArray())
                             }
-                            surEtat("connecte", mapOf(
-                                "pc" to "$nomPc (${client.inetAddress.hostAddress})",
-                                "largeur" to suivante.taille.width,
-                                "hauteur" to suivante.taille.height,
-                                "camera" to suivante.nomCamera,
-                            ))
+                            signalerConnecte(suivante)
                         } catch (e: Exception) {
                             Log.w(TAG, "changement de caméra impossible", e)
                             surErreur("changement de caméra impossible : ${e.message}")
@@ -273,6 +282,7 @@ class ServeurDiffusion(
             lecteur.interrupt()
         } finally {
             basculerConnexion = null
+            captureCourante = null
             synchronized(verrouBascule) { refCapture.get()?.arreter() }
             if (actif && erreurCapture == null) surEtat("deconnecte", emptyMap())
         }
