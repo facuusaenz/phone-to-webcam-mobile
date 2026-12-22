@@ -12,6 +12,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Log
@@ -204,7 +205,7 @@ class CaptureEncodeur(
         tailles.filter { it.width <= 1280 && it.width * taille.height == it.height * taille.width }
             .maxByOrNull { it.width } ?: taille
 
-    /** Débit actuel de l'encodeur en bits par seconde (modifiable par le PC). */
+    /** Débit voulu en bits par seconde (modifiable par le PC). Le débit réel baisse si le réseau ne suit pas. */
     @Volatile var debit: Int = reglages.debit
         private set
 
@@ -214,15 +215,41 @@ class CaptureEncodeur(
      */
     fun changerDebit(demande: Int): Int {
         val d = demande.coerceIn(DEBIT_MIN, DEBIT_MAX)
+        if (reglerEncodeur(d)) {
+            debit = d
+            regulateur.choisir(d)
+        }
+        return debit
+    }
+
+    private val regulateur = RegulateurDebit(reglages.debit)
+
+    /** La file d'envoi déborde : le réseau ne suit pas, on allège la vidéo. */
+    fun reseauSature() {
+        regulateur.sature(SystemClock.elapsedRealtime())?.let {
+            Log.i(TAG, "réseau saturé : débit réduit à ${it / 1000} kbit/s")
+            reglerEncodeur(it)
+        }
+    }
+
+    /** Une image vient de partir : si tout va bien depuis un moment, on remonte vers [debit]. */
+    fun reseauFluide() {
+        regulateur.fluide(SystemClock.elapsedRealtime())?.let {
+            Log.i(TAG, "débit remonté à ${it / 1000} kbit/s")
+            reglerEncodeur(it)
+        }
+    }
+
+    private fun reglerEncodeur(d: Int): Boolean {
         try {
             encodeur?.setParameters(Bundle().apply {
                 putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, d)
             })
-            debit = d
+            return true
         } catch (e: IllegalStateException) {
             Log.w(TAG, "changement de débit impossible", e)
+            return false
         }
-        return debit
     }
 
     private fun lireCapacites(cc: CameraCharacteristics) {

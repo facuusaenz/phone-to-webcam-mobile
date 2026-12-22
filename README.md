@@ -17,6 +17,7 @@ en H.264 avec l'encodeur matériel du téléphone et l'envoie au PC
   - `ApercuCamera.kt` : texture Flutter où la caméra dessine l'aperçu, sans passer par l'encodeur.
   - `ServiceDiffusion.kt` : service de premier plan qui porte la diffusion, avec sa notification.
   - `ServeurDiffusion.kt` : serveur TCP sur le port 47470, protocole Phone to Webcam v1.
+  - `RegulateurDebit.kt` : baisse le débit quand le Wi-Fi ne suit pas, puis le remonte.
   - `AnnonceMdns.kt` : annonce `_phonetowebcam._tcp` pour la découverte automatique.
   - `Protocole.kt` : format des messages (identique au cœur Rust du PC).
   - `MainActivity.kt` : pont avec Flutter (canaux `phone_to_webcam/diffusion` et `phone_to_webcam/etat`).

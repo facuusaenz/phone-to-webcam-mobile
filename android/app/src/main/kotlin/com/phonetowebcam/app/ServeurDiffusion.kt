@@ -132,9 +132,10 @@ class ServeurDiffusion(
         val premier = Protocole.lire(entree)
         if (premier.type != Protocole.HELLO) throw IOException("le PC n'a pas commencé par HELLO")
         val nomPc = try { JSONObject(String(premier.contenu)).optString("client", "PC") } catch (_: Exception) { "PC" }
-        // Pas de délai de lecture ensuite : le PC envoie un PING par seconde, mais
-        // une coupure est détectée de toute façon par l'écriture.
-        client.soTimeout = 0
+        // Le PC envoie un PING par seconde. S'il se tait, le Wi-Fi est coupé ou il est parti : on
+        // libère la place, sinon l'écriture resterait bloquée des minutes et le PC ne pourrait
+        // pas revenir (un seul à la fois).
+        client.soTimeout = SILENCE_MAX_MS
 
         // File d'envoi : l'encodeur ne doit jamais attendre le réseau.
         // Environ 250 ms de vidéo : au-delà, on jette et on repart d'une image clé.
@@ -155,7 +156,7 @@ class ServeurDiffusion(
                         // plutôt que d'accumuler du retard.
                         file.clear()
                         attendreImageCle.set(true)
-                        refCapture.get()?.demanderImageCle()
+                        refCapture.get()?.let { it.reseauSature(); it.demanderImageCle() }
                     }
                 }
             }
@@ -283,6 +284,7 @@ class ServeurDiffusion(
                     synchronized(verrou) {
                         Protocole.ecrire(sortie, Protocole.VIDEO, Protocole.enteteVideo(drapeaux, pts), donnees)
                     }
+                    refCapture.get()?.reseauFluide()
                 }
                 val maintenant = System.currentTimeMillis()
                 if (maintenant - dernierStatut > 10_000) {
@@ -327,5 +329,8 @@ class ServeurDiffusion(
         private const val TAG = "PhoneToWebcam"
         /** Tampon d'envoi TCP : environ 130 ms de vidéo à 4 Mbit/s. */
         private const val TAMPON_ENVOI = 64 * 1024
+
+        /** Silence du PC au-delà duquel la connexion est considérée comme perdue. */
+        private const val SILENCE_MAX_MS = 10_000
     }
 }

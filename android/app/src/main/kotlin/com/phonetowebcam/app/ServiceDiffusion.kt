@@ -120,7 +120,8 @@ class ServiceDiffusion : Service() {
     /**
      * Sans verrou Wi-Fi, Android met la puce en économie d'énergie : la vidéo arrive par
      * à-coups, avec des centaines de ms de retard. Le mode « faible latence » n'agit qu'avec
-     * l'écran allumé ; « haute performance » prend le relais écran éteint. Le verrou du
+     * l'écran allumé ; « haute performance » prend le relais écran éteint, mais Android 14 et
+     * plus récents l'ignorent. Le verrou du
      * processeur évite que le téléphone s'endorme une fois verrouillé.
      */
     @Suppress("DEPRECATION")
